@@ -1,0 +1,27 @@
+## ---------------------------------------------------------------------------
+## Wasmer Edge application configuration.
+##
+## Before deploying:
+##   1. The owner below is the Wasmer namespace; change it if needed.
+##   2. Change `name` if you want a different https://<name>.wasmer.app URL.
+##   3. Deploy with `wasmer deploy` and copy the printed URL.
+##   4. Add every variable from .env.example in the Wasmer dashboard:
+##        App -> Settings -> Environment variables
+##      (DISCORD_APP_ID, DISCORD_PUBLIC_KEY, DISCORD_BOT_TOKEN,
+##       ALLOWED_USER_IDS, provider tokens, ...)
+##   5. In the Discord Developer Portal, set:
+##        Interactions Endpoint URL =
+##        https://<your-app>.wasmer.app/interactions
+##
+## Wasmer may suffix the URL with the owner when the short name is taken:
+##   https://<name>-<owner>.wasmer.app
+## Use the URL printed by `wasmer deploy`.
+##
+## Do not put secrets in this file: app.yaml is committed to git.
+## ---------------------------------------------------------------------------
+
+kind: wasmer.io/App.v0
+owner: akilesh_him
+name: disc-deploy-bot
+package: .
+app_id: da_RjPIgtQUMxr8

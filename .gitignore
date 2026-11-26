@@ -1,0 +1,8 @@
+node_modules/
+.wasmer/
+.build/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store

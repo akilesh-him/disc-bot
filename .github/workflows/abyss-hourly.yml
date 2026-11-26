@@ -1,0 +1,83 @@
+name: Abyss hourly deploy
+
+on:
+  schedule:
+    # GitHub cron is UTC and runs at minute 0. GitHub can delay a run during
+    # peak load; this is the closest available to an exact top-of-hour job.
+    - cron: '0 * * * *'
+  workflow_dispatch:
+    inputs:
+      force_wasmer:
+        description: Deploy Wasmer outside its daily 00:00 UTC slot
+        type: boolean
+        default: false
+  repository_dispatch:
+    types: [abyss-source-updated]
+
+concurrency:
+  group: abyss-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --omit=dev
+
+      - name: Check required secrets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SURGE_TOKEN: ${{ secrets.SURGE_TOKEN }}
+          WASMER_TOKEN: ${{ secrets.WASMER_TOKEN }}
+          WASMER_OWNER: ${{ secrets.WASMER_OWNER }}
+        run: |
+          missing=''
+          for key in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID SURGE_TOKEN WASMER_TOKEN WASMER_OWNER; do
+            if [ -z "${!key:-}" ]; then missing="$missing $key"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "Missing repository secrets:$missing" >&2
+            exit 1
+          fi
+
+      - name: Mirror and deploy
+        env:
+          ABYSS_SOURCE_URL: https://abyss-cc.web.app
+          ABYSS_BUILD_DIR: ${{ runner.temp }}/abyss-cc
+          SITE_PROJECT_NAME: abyss-cc
+          SITE_BRANCH: main
+          WASMER_DEPLOY_HOURS: '0'
+          WASMER_FORCE: ${{ github.event.inputs.force_wasmer || 'false' }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SURGE_TOKEN: ${{ secrets.SURGE_TOKEN }}
+          WASMER_TOKEN: ${{ secrets.WASMER_TOKEN }}
+          WASMER_OWNER: ${{ secrets.WASMER_OWNER }}
+        run: node scripts/sync-abyss.mjs
+
+      - name: Persist the generated manifest and seed paths
+        run: |
+          git add data/abyss-cc-manifest.json data/abyss-cc-seed-paths.json
+          if git diff --cached --quiet -- data/abyss-cc-manifest.json data/abyss-cc-seed-paths.json; then
+            echo "Manifest unchanged."
+            exit 0
+          fi
+          git config user.name "abyss-deploy-bot"
+          git config user.email "abyss-deploy-bot@users.noreply.github.com"
+          git commit -m "Update abyss-cc manifest [skip ci]"
+          git push
