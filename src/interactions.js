@@ -655,7 +655,7 @@ async function handleCmdsCommand(interaction, config) {
       return cmdsResponse(
         wasActive
           ? `⏱️ Scheduled deployments are already active — ${hourlyPlanText(config)}. Next run ${relativeTime(status.nextRunAt ?? Date.now() + 1000)}.`
-          : `⏱️ Scheduled Abyss deployments resumed — ${hourlyPlanText(config)}. Deploying now; the GitHub Actions workflow publishes every two hours.`,
+          : `⏱️ Scheduled Abyss deployments resumed — ${hourlyPlanText(config)}. Deploying now; the Render cron job publishes every two hours.`,
       );
     } catch (error) {
       return cmdsResponse(
