@@ -61,6 +61,10 @@ function refsFor(pathname, contentType, text) {
   return [];
 }
 
+function isScript(pathname, contentType) {
+  return /\.(?:js|mjs|cjs)$/i.test(pathname) || contentType.includes('javascript');
+}
+
 /**
  * Crawls a static site into memory (optionally writing it to `outDir`).
  *
@@ -73,6 +77,10 @@ async function mirrorSite({
   outDir = null,
   concurrency = DEFAULT_CONCURRENCY,
   onProgress = null,
+  // Bundled scripts mention hundreds of unrelated paths, so a full crawl of a
+  // large SPA explodes into tens of thousands of requests. The scheduled deploy
+  // disables JS-origin discovery and relies on the persisted seed list instead.
+  followJsReferences = true,
 } = {}) {
   if (!sourceUrl) throw new Error('A source URL is required to mirror a site.');
 
@@ -175,6 +183,8 @@ async function mirrorSite({
     await save(pathname, buffer);
 
     if (buffer.length > MAX_TEXT_BYTES) return;
+    if (!followJsReferences && isScript(pathname, contentType)) return;
+
     const text = buffer.toString('utf8');
     for (const ref of refsFor(pathname, contentType, text)) {
       add(ref, `${base}${pathname}`);
@@ -201,4 +211,4 @@ async function mirrorSite({
   return { base, files, failures, totalBytes };
 }
 
-module.exports = { mirrorSite, isSpaShell, refsFor };
+module.exports = { mirrorSite, isSpaShell, isScript, refsFor };

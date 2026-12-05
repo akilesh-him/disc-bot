@@ -31,6 +31,12 @@ const MANIFEST_FILE = path.resolve(
 const PROJECT_NAME = (process.env.SITE_PROJECT_NAME || 'abyss-cc').trim();
 const RUN_LABEL = (process.env.ABYSS_RUN_LABEL || '').trim();
 
+/** Bounded, parallel crawl; 24 connections keeps a ~1 GB site under a minute. */
+function mirrorConcurrency() {
+  const parsed = Number(process.env.ABYSS_MIRROR_CONCURRENCY);
+  return Number.isInteger(parsed) && parsed > 0 && parsed <= 64 ? parsed : 24;
+}
+
 async function readSeedPaths() {
   try {
     const seeds = JSON.parse(await fs.readFile(SEED_FILE, 'utf8'));
@@ -68,6 +74,11 @@ async function loadFromMirror() {
     sourceUrl: SOURCE_URL,
     seedPaths,
     outDir: OUT,
+    concurrency: mirrorConcurrency(),
+    // The persisted seed list already covers every file of the last snapshot;
+    // following references inside JS bundles turns a snapshot into a 13k+ URL
+    // crawl. Set ABYSS_FOLLOW_JS_REFS=true to crawl everything anyway.
+    followJsReferences: process.env.ABYSS_FOLLOW_JS_REFS === 'true',
     onProgress: ({ mirrored, queued, bytes }) => {
       console.log(`mirrored=${mirrored} queued=${queued} mb=${(bytes / 1024 / 1024).toFixed(1)}`);
     },
