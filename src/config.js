@@ -63,6 +63,9 @@ function loadConfig() {
       statePath:
         readEnv('SITE_STATE_PATH')
         || path.join(__dirname, '..', '.build', 'site-links-state.json'),
+      hourlyStatePath:
+        readEnv('SITE_HOURLY_STATE_PATH')
+        || path.join(__dirname, '..', '.build', 'site-links-hourly.json'),
       manifestPath:
         readEnv('SITE_MANIFEST_PATH')
         || path.join(__dirname, '..', 'data', 'abyss-cc-manifest.json'),

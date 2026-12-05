@@ -12,7 +12,7 @@ const http = require('node:http');
 const { loadConfig } = require('./config');
 const { handleInteraction } = require('./interactions');
 const { PROVIDER_VALUES } = require('./deployers');
-const { startHourly } = require('./site-links');
+const { resumeHourly, maybeRunOverdue } = require('./site-links');
 
 const MAX_INTERACTION_BODY_BYTES = 1024 * 1024;
 
@@ -86,15 +86,17 @@ if (config.allowedUserIds.size === 0) {
   );
 }
 
-if (config.site.autoHourly) {
-  try {
-    const status = startHourly(config);
+// Restores a schedule enabled earlier (it is persisted to disk now) and picks
+// up a slot that passed while the process was down.
+try {
+  const hourly = resumeHourly(config);
+  if (hourly.active) {
     console.log(
-      `Hourly deployments enabled at startup (${status.plan.providers.join(', ')}).`,
+      `Hourly deployments active at startup (${hourly.plan.providers.join(', ')}).`,
     );
-  } catch (error) {
-    console.error(`Could not enable hourly deployments: ${error.message}`);
   }
+} catch (error) {
+  console.error(`Could not restore the hourly deployments: ${error.message}`);
 }
 
 const server = http.createServer(async (request, response) => {
@@ -151,6 +153,14 @@ const server = http.createServer(async (request, response) => {
     // Discord never waits more than a few milliseconds.
     if (result.background) {
       result.background();
+    }
+
+    // A host that sleeps between requests drops the hourly timer. Every wake-up
+    // is a chance to publish a slot that came due while the bot was idle.
+    try {
+      maybeRunOverdue(config);
+    } catch (error) {
+      console.error(`Could not check the hourly schedule: ${error.message}`);
     }
   } catch (error) {
     console.error('Unhandled error while processing an interaction:', error);

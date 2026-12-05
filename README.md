@@ -83,6 +83,7 @@ It is comma-separated. **If it is empty, every `/deploy` is denied** — this is
 | `SITE_SOURCE_URL` | No | Live site mirrored for Surge/Wasmer deploys. Default `https://abyss-cc.web.app`. |
 | `WASMER_DEPLOY_HOURS` | No | UTC hour(s) that include Wasmer in an hourly run. Default `0` (once a day). |
 | `SITE_STATE_PATH` | No | `/deploy-now` daily-limit state file. Default `./.build/site-links-state.json`. |
+| `SITE_HOURLY_STATE_PATH` | No | Persisted hourly schedule. Default `./.build/site-links-hourly.json`. |
 | `PORT` | No | HTTP port. Default 3000; Wasmer Edge injects its own value. |
 | `MAX_UPLOAD_BYTES` | No | Attachment cap. Default 10 MB, hard-capped at 25 MB. |
 
@@ -134,7 +135,7 @@ This sends `PUT /applications/{id}/commands` (or `/guilds/{guild_id}/commands`) 
 | `file` | Attachment, required | `.html` / `.htm` or `.zip`, max 10 MB |
 | `project_name` | String, optional | Sanitized to lowercase `a-z`, `0-9` and hyphens; max 48 chars |
 
-`/deploy-now` takes a **required** `provider` choice (`cloudflare`, `surge`, `wasmer`): it deploys exactly one saved link and is capped at one deployment per link per UTC day.
+`/deploy-now` takes a **required** `provider` picked from an autocomplete list (`cloudflare`, `surge`, `wasmer`): it deploys exactly one saved link and is capped at one deployment per link per UTC day. Run `npm run register` after changing the option, then wait for (or bypass with `DISCORD_GUILD_ID`) command propagation.
 
 `PUT` replaces the application's command set. The bot registers `/deploy`, `/deploy-now`, and `/deploy-hourly`. Global commands can take up to an hour to appear everywhere; set `DISCORD_GUILD_ID` for instant guild commands while testing.
 
@@ -215,7 +216,7 @@ Everything is ephemeral by default. To post results publicly, remove `flags: EPH
 - `/deploy-now provider:<link>` is mandatory to pick what to publish: `cloudflare`, `surge`, or `wasmer`. Each link accepts **one deployment per UTC day**; the counter lives in `SITE_STATE_PATH` (default `./.build/site-links-state.json`) and resets at 00:00 UTC. A deployment that fails hands its slot back.
   - Cloudflare reuses the saved asset manifest, so already-uploaded assets are not sent again. The compiled Functions bundle is attached as `_worker.bundle`, so `/api/*` routes keep working.
   - Surge and Wasmer mirror `SITE_SOURCE_URL`, then upload the mirrored files.
-- `/deploy-hourly action:start` enables the hourly run, `action:stop` disables it, and `action:status` shows the next run and which links it will publish. Every hour it deploys **Cloudflare Pages + Surge**; **Wasmer** joins only at the UTC hour(s) in `WASMER_DEPLOY_HOURS` (default `0`, so once a day). Runs are aligned to the top of the hour.
+- `/deploy-hourly action:start` enables the hourly run, `action:stop` disables it, and `action:status` shows the next run and which links it will publish. Enabling it deploys **Cloudflare Pages + Surge** immediately. After that, each run starts a couple of minutes before the top of the hour — the head start is sized from the previous run's duration, so the published site is live **on** the hour rather than a few minutes late. **Wasmer** joins only at the UTC hour(s) in `WASMER_DEPLOY_HOURS` (default `0`, so once a day), judged by the hour a run is aimed at, so a 23:58 start still publishes the 00:00 Wasmer release. Cloudflare Pages and Surge are published in parallel, so a run takes about as long as the slower link.
 
 **These commands do not rebuild the GitHub repository.** Cloudflare publishes the build that produced the manifest; Surge and Wasmer publish the live source. After changing the site, rebuild it and refresh the manifest:
 
@@ -225,7 +226,7 @@ npm run site:manifest -- /path/to/the/built/dist
 (cd /path/to/the/repo && npx wrangler pages functions build --outfile /path/to/disc-bot/data/abyss-cc-functions.bundle)
 ```
 
-`/deploy-hourly` is a convenience scheduler inside the bot. It stops when the process restarts unless `DEPLOY_HOURLY_ON_START=true`; a scale-to-zero or multi-instance host can therefore miss runs. The relevant settings are `SITE_PROJECT_NAME`, `SITE_URL`, `SITE_BRANCH`, `SITE_MANIFEST_PATH`, `SITE_WORKER_BUNDLE_PATH`, `SITE_SOURCE_URL`, `SITE_SEED_PATHS_PATH`, `SITE_STATE_PATH`, `WASMER_DEPLOY_HOURS`, and `DEPLOY_HOURLY_ON_START` in `.env.example`.
+`/deploy-hourly` is a convenience scheduler inside the bot. Its enabled flag and due time are persisted in `SITE_HOURLY_STATE_PATH`, so a restart no longer silently disables it, and a slot that came due while the process was down runs as a catch-up — at startup, and on the next incoming interaction for hosts that sleep between requests. Set `DEPLOY_HOURLY_ON_START=true` to force it on at every boot. The relevant settings are `SITE_PROJECT_NAME`, `SITE_URL`, `SITE_BRANCH`, `SITE_MANIFEST_PATH`, `SITE_WORKER_BUNDLE_PATH`, `SITE_SOURCE_URL`, `SITE_SEED_PATHS_PATH`, `SITE_STATE_PATH`, `SITE_HOURLY_STATE_PATH`, `WASMER_DEPLOY_HOURS`, and `DEPLOY_HOURLY_ON_START` in `.env.example`.
 
 For a durable hourly deployment that does not depend on the bot process, use the GitHub Actions workflow described below.
 
@@ -233,11 +234,11 @@ For a durable hourly deployment that does not depend on the bot process, use the
 
 ## Hourly all-provider deployment
 
-`.github/workflows/abyss-hourly.yml` runs at minute 0 of every UTC hour. Each run:
+`.github/workflows/abyss-hourly.yml` runs at **minute 55** of every UTC hour, so the mirror-and-publish finishes as the hour turns over rather than minutes into it. Each run:
 
 1. Mirrors `https://abyss-cc.web.app` into a temporary build directory, following HTML, CSS, JS, JSON and asset references.
 2. Deploys the complete snapshot to **Cloudflare Pages** and **Surge** every hour.
-3. Deploys **Wasmer Edge** only at **00:00 UTC** by default (`WASMER_DEPLOY_HOURS=0`), so Wasmer receives one release a day while Cloudflare and Surge update hourly.
+3. Deploys **Wasmer Edge** only at **00:00 UTC** by default (`WASMER_DEPLOY_HOURS=0`), so Wasmer receives one release a day while Cloudflare and Surge update hourly. A 23:55 run counts as the 00:00 slot, so the daily release is live on the hour.
 4. Refreshes `data/abyss-cc-manifest.json` and `data/abyss-cc-seed-paths.json`; the workflow commits them only when their content actually changes.
 
 The current links are:
