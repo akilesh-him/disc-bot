@@ -1,6 +1,6 @@
 # Abyss deploy bot
 
-Abyss's Discord deployment bot: it publishes a static site and replies with its live URL, and its scheduled workflow publishes the production build of [`akilesh-him/abyss`](https://github.com/akilesh-him/abyss) to **Cloudflare Pages**, **Surge.sh**, and **Wasmer Edge** every two hours. It is built to run as a stateless HTTP service on Wasmer Edge.
+Abyss's Discord deployment bot: it publishes a static site and replies with its live URL, and its scheduled Render cron job publishes the production build of [`akilesh-him/abyss`](https://github.com/akilesh-him/abyss) to **Cloudflare Pages**, **Surge.sh**, and **Wasmer Edge** every two hours. It is built to run as a stateless HTTP service on Wasmer Edge.
 
 ```
 /deploy provider:cloudflare  file:site.zip  project_name:my-portfolio
@@ -240,22 +240,23 @@ npm run site:manifest -- /path/to/the/built/dist
 
 `/deploy-hourly` is a convenience scheduler inside the bot. Its enabled flag and due time are persisted in `SITE_HOURLY_STATE_PATH`, so a restart no longer silently disables it, and a slot that came due while the process was down runs as a catch-up — at startup, and on the next incoming interaction for hosts that sleep between requests. Set `DEPLOY_HOURLY_ON_START=true` to force it on at every boot. The relevant settings are `SITE_PROJECT_NAME`, `SITE_URL`, `SITE_BRANCH`, `SITE_MANIFEST_PATH`, `SITE_WORKER_BUNDLE_PATH`, `SITE_SOURCE_URL`, `SITE_SEED_PATHS_PATH`, `SITE_STATE_PATH`, `SITE_HOURLY_STATE_PATH`, `WASMER_DEPLOY_HOURS`, and `DEPLOY_HOURLY_ON_START` in `.env.example`.
 
-For a durable deployment that does not depend on the bot process, use the GitHub Actions workflow described below.
+For a durable deployment that does not depend on the bot process, use the Render cron job described below.
 
 ---
 
-## Two-hour all-provider deployment
+## Two-hour all-provider deployment (Render)
 
-`.github/workflows/abyss-hourly.yml` runs on the schedule **`0 */2 * * *`** — every two hours, on the hour — and can also be started with **Run workflow** (manual dispatch) or by a `repository_dispatch` of `abyss-source-updated`.
+Scheduling lives in Render, not in GitHub Actions: `render.yaml` describes a cron job named `abyss-deploy`, and `npm run render:setup` creates or updates it through the Render API with `RENDER_API_KEY`. The schedule is **`0 */2 * * *`** — every two hours, on the hour — and a run can be started by hand from the Render dashboard (**Trigger deploy**).
 
 Each run:
 
-1. Snapshots the production build of `akilesh-him/abyss` published at **`https://abyss-cc.pages.dev`**, following HTML, CSS and JSON references plus the persisted seed list of every previously published path. References inside JS bundles are skipped by default (a full crawl of the site explodes into 13k+ requests); set `ABYSS_FOLLOW_JS_REFS=true` to crawl them anyway. The source repository is ~5 GB, so a full checkout every two hours is not practical; dispatch the workflow with **build_from_source** to check the repository out, run `npm ci && npm run build` and deploy the `dist/` it produces instead (`wrangler.jsonc` and `firebase.json` both publish `./dist`).
-2. Publishes the complete snapshot to **Cloudflare Pages**, **Surge** and **Wasmer Edge** — all three, on every run. All five secrets are checked up front, so a missing credential fails the job instead of quietly dropping a link.
+1. Snapshots the production build of `akilesh-him/abyss` published at **`https://abyss-cc.pages.dev`**, following HTML, CSS and JSON references plus the persisted seed list of every previously published path. References inside JS bundles are skipped by default (a full crawl of the site explodes into 13k+ requests); set `ABYSS_FOLLOW_JS_REFS=true` to crawl them anyway. The source repository is ~5 GB, so a full checkout every two hours is not practical. To deploy a build instead of the live snapshot, set `ABYSS_BUILD_DIR` to a checked-out `dist/` (`wrangler.jsonc` and `firebase.json` both publish `./dist`).
+2. Publishes the complete snapshot to **Cloudflare Pages**, **Surge** and **Wasmer Edge** — all three, on every run. All five provider credentials are checked up front, so a missing one fails the run instead of quietly dropping a link.
 3. Produces a fresh release even when the snapshot is unchanged: Cloudflare receives a new deployment with a unique commit message, Surge a full republish, and Wasmer a new `0.1.<timestamp>` package version. Cloudflare returns both its stable `pages.dev` URL and the deployment URL; Surge and Wasmer report their real stable domains because their APIs expose no per-deployment URL.
-4. Writes a table of real provider statuses and URLs to the job summary and refreshes `data/abyss-cc-manifest.json` and `data/abyss-cc-seed-paths.json`; the workflow commits those two files only when their content actually changes.
+4. Posts the result to Discord — one message per run in `DISCORD_CHANNEL_ID`, listing each provider's real URL, the deployment URL, the Wasmer version and any error. Set `DISCORD_BOT_TOKEN` and `DISCORD_CHANNEL_ID`; when either is missing the run logs a warning instead of failing the deployment.
+5. Refreshes `data/abyss-cc-manifest.json` and `data/abyss-cc-seed-paths.json` inside the job's own workspace. Render jobs are ephemeral, so the committed seed list is the durable one; the mirror still discovers new files through the HTML, CSS and JSON references from the entry page.
 
-Runs are serialised with `concurrency: group: abyss-deploy` and `cancel-in-progress: false`, so a running deployment is never cut off and two runs never overlap. GitHub only fires `schedule` from the **default branch**, so the two-hour cadence starts once this workflow is on `main`.
+A cron job builds from the branch named in `render.yaml` (`fix/abyss-source-deploy-every-2-hours` until this merges, then `main`), so the cadence no longer depends on a workflow existing on the default branch. The snapshot is held in memory (~200 MB plus Surge's tar and the Wasmer package), so `npm run render:setup` uses the `standard` plan; override it with `RENDER_PLAN=starter` if the smaller instance holds.
 
 The stable links are:
 
@@ -263,39 +264,21 @@ The stable links are:
 - Surge: `https://abyss-cc.surge.sh`
 - Wasmer: `https://abyss-cc.wasmer.app`
 
-### Required repository secrets
+### Required Render environment variables
 
-Add these under **Settings → Secrets and variables → Actions** in the repository that hosts this workflow:
+`npm run render:setup` reads these from `.env` and writes them to the cron job (values are only sent to Render, never printed):
 
-| Secret | Purpose |
+| Variable | Purpose |
 | --- | --- |
 | `CLOUDFLARE_API_TOKEN` | Pages: Edit permission |
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare account ID |
 | `SURGE_TOKEN` | Surge access token for `abyss-cc.surge.sh` |
 | `WASMER_TOKEN` | Wasmer access token |
 | `WASMER_OWNER` | `akilesh_him` |
+| `DISCORD_BOT_TOKEN` | Bot token used to post the run result |
+| `DISCORD_CHANNEL_ID` | Channel that receives one message per run |
 
-### Trigger an immediate source deploy
-
-GitHub only runs the two-hour schedule once the workflow is pushed and enabled. Add this workflow to the **source** repository if you want a push to notify the deploy repository immediately instead of waiting for the next scheduled run:
-
-```yaml
-name: Notify Abyss deploy
-on:
-  push:
-    branches: [main]
-jobs:
-  notify:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: peter-evans/repository-dispatch@v3
-        with:
-          token: ${{ secrets.ABYSS_DISPATCH_TOKEN }}
-          repository: akilesh-him/disc-bot
-          event-type: abyss-source-updated
-```
-
-The token needs permission to dispatch events to the deploy repository. The source workflow should run **after** the source has published the build at `https://abyss-cc.pages.dev`; the deploy action snapshots that live site, not a private GitHub checkout.
+`RENDER_API_KEY` is only needed to create or update the job; the job itself does not use it. Re-run `npm run render:setup` after changing a secret or the schedule, and use **Trigger deploy** in the Render dashboard for an immediate run.
 
 ---
 
@@ -330,6 +313,7 @@ src/
     build-dir.js           Reads a checked-out build (dist/) into memory
     deploy-all.js          Required all-provider planning + parallel publish
     repo-settings.js       Tracked source repository (/cmds repo)
+    deploy-report.js       Discord message for one scheduled deployment
     archive.js             In-memory ZIP/HTML extraction and safety limits
     discord.js             Attachment download and @original message edit
     errors.js              User-safe DeployError
@@ -342,15 +326,15 @@ src/
     surge.js               surge.surge.sh gzipped-tar deploys
     wasmer.js              @wasmer/sdk createPackage + publishPackage + deployApp
 scripts/
-  sync-abyss.mjs           Snapshot or build of Abyss → all three providers
+  sync-abyss.mjs           Snapshot or build of Abyss → all three providers → Discord
 test/
   build-dir.test.js        Build collection, index.html and symlink safety
   deploy-all.test.js       All three providers required; missing creds are errors
   commands.test.js         Discord commands and /cmds subcommands
-  workflow.test.js         Cron, concurrency, secrets and provider checks
+  render-cron.test.js      Two-hour schedule, secrets and provider checks
+  deploy-report.test.js    The Discord message lists every real URL
   hourly-plan.test.js      Wasmer publishes on every run
-.github/workflows/
-  abyss-hourly.yml         Two-hourly deployment + optional source build
+render.yaml                Render cron job: every two hours, all three providers
 wasmer.toml                Wasmer package manifest (edgejs-quickjs)
 app.yaml                   Wasmer Edge app configuration
 data/abyss-cc-manifest.json  Saved Cloudflare Pages asset manifest

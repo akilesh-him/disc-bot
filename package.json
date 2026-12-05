@@ -11,6 +11,7 @@
   "scripts": {
     "start": "node src/index.js",
     "register": "node src/register-commands.js",
+    "render:setup": "node scripts/render-setup.mjs",
     "site:manifest": "node src/refresh-site-manifest.js",
     "test": "node --test test/*.test.js"
   },

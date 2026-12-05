@@ -1,0 +1,38 @@
+# Render cron job that publishes the Abyss build to Cloudflare Pages, Surge and
+# Wasmer Edge every two hours. It replaces the GitHub Actions schedule, so the
+# cadence no longer depends on a workflow existing on the default branch.
+#
+# Create or update the live job with `npm run render:setup` (needs
+# RENDER_API_KEY); the values here are what that script applies. Secrets are
+# marked `sync: false`, so they are never stored in this file.
+services:
+  - type: cron
+    name: abyss-deploy
+    runtime: node
+    schedule: "0 */2 * * *"
+    branch: fix/abyss-source-deploy-every-2-hours
+    buildCommand: npm ci --omit=dev
+    startCommand: node scripts/sync-abyss.mjs
+    envVars:
+      - key: ABYSS_SOURCE_URL
+        value: https://abyss-cc.pages.dev
+      - key: SITE_PROJECT_NAME
+        value: abyss-cc
+      - key: SITE_BRANCH
+        value: main
+      - key: WASMER_DEPLOY_HOURS
+        value: "*"
+      - key: CLOUDFLARE_API_TOKEN
+        sync: false
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: SURGE_TOKEN
+        sync: false
+      - key: WASMER_TOKEN
+        sync: false
+      - key: WASMER_OWNER
+        sync: false
+      - key: DISCORD_BOT_TOKEN
+        sync: false
+      - key: DISCORD_CHANNEL_ID
+        sync: false

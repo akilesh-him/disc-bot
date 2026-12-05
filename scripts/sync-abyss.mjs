@@ -10,6 +10,8 @@ const { pagesAssetHash } = require('../src/lib/hash.js');
 const { mirrorSite } = require('../src/lib/site-mirror.js');
 const { collectBuildFiles } = require('../src/lib/build-dir.js');
 const { deployAll } = require('../src/lib/deploy-all.js');
+const { postChannelMessage } = require('../src/lib/discord.js');
+const { formatDeployReport } = require('../src/lib/deploy-report.js');
 const { PROVIDER_VALUES, PROVIDER_LABELS } = require('../src/deployers/index.js');
 
 // The Abyss source publishes its production build here. The repository itself
@@ -30,6 +32,12 @@ const MANIFEST_FILE = path.resolve(
 );
 const PROJECT_NAME = (process.env.SITE_PROJECT_NAME || 'abyss-cc').trim();
 const RUN_LABEL = (process.env.ABYSS_RUN_LABEL || '').trim();
+// Every scheduled run reports into this channel, so the Discord server is the
+// place the deployment history lives instead of a CI job summary.
+const DISCORD_BOT_TOKEN = (process.env.DISCORD_BOT_TOKEN || '').trim();
+const DISCORD_CHANNEL_ID = (
+  process.env.DISCORD_CHANNEL_ID || process.env.ABYSS_DISCORD_CHANNEL_ID || ''
+).trim();
 
 /** Bounded, parallel crawl; 24 connections keeps a ~1 GB site under a minute. */
 function mirrorConcurrency() {
@@ -186,6 +194,38 @@ async function writeSummary({ source, files, results, errors, commitMessage }) {
   }
 }
 
+/** Posts the real per-provider result to the Discord log channel. */
+async function notifyDiscord({ source, files, results, errors, commitMessage }) {
+  if (!DISCORD_BOT_TOKEN || !DISCORD_CHANNEL_ID) {
+    console.warn(
+      'Discord notification skipped: set DISCORD_BOT_TOKEN and DISCORD_CHANNEL_ID so every run posts its result to a channel.',
+    );
+    return;
+  }
+
+  const content = formatDeployReport({
+    release: commitMessage,
+    description: source.description,
+    files: files.length,
+    totalBytes: source.totalBytes,
+    results,
+    errors,
+  });
+
+  try {
+    await postChannelMessage({
+      botToken: DISCORD_BOT_TOKEN,
+      channelId: DISCORD_CHANNEL_ID,
+      content,
+    });
+    console.log(`Posted the deployment result to Discord channel ${DISCORD_CHANNEL_ID}.`);
+  } catch (error) {
+    // A failed notification must not hide the deployment that did happen.
+    console.error(`Could not post the deployment result to Discord: ${error.message}`);
+    process.exitCode = 1;
+  }
+}
+
 async function main() {
   const source = await loadSource();
   const files = source.files;
@@ -233,6 +273,7 @@ async function main() {
   console.log(JSON.stringify(report, null, 2));
 
   await writeSummary({ source, files, results, errors, commitMessage });
+  await notifyDiscord({ source, files, results, errors, commitMessage });
 
   if (errors.length > 0) {
     console.error(`Deployment finished with ${errors.length} error(s).`);
