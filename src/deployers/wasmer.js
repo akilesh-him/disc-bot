@@ -170,9 +170,13 @@ async function deploy({ files, projectName }, config) {
   }
 
   return {
+    // Every run publishes a new package version, so the app always serves a
+    // fresh release; the app name stays stable so the URL does not change.
     url: normalizeUrl(app?.url),
+    deploymentUrl: null,
     id: app?.id,
     owner,
+    version: manifest.package.version,
   };
 }
 

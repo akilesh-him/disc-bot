@@ -47,9 +47,12 @@ const DEPLOY_NOW_COMMAND = {
     {
       type: 3, // STRING
       name: 'provider',
-      description: 'Which link to deploy (required)',
+      description: 'Which link to deploy (start typing to pick one)',
       required: true,
-      choices: Object.entries(PROVIDER_LABELS).map(([value, name]) => ({ name, value })),
+      // Discord cannot combine `choices` with `autocomplete`; autocomplete is
+      // used so the provider list appears while typing instead of having to
+      // remember the exact value.
+      autocomplete: true,
     },
   ],
 };
@@ -73,7 +76,11 @@ const DEPLOY_HOURLY_COMMAND = {
   ],
 };
 
-const ALL_COMMANDS = [DEPLOY_COMMAND, DEPLOY_NOW_COMMAND, DEPLOY_HOURLY_COMMAND];
+const ALL_COMMANDS = [
+  DEPLOY_COMMAND,
+  DEPLOY_NOW_COMMAND,
+  DEPLOY_HOURLY_COMMAND,
+];
 
 async function sendRegistration(endpoint, botToken) {
   for (let attempt = 0; attempt < 3; attempt += 1) {

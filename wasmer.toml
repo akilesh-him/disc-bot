@@ -1,27 +1,17 @@
-## ---------------------------------------------------------------------------
-## Wasmer package manifest for the bot itself.
-##
-## Before deploying:
-##   1. The package name below uses the Wasmer namespace; change it if needed.
-##   2. Replace the owner/name in app.yaml.
-##   3. Run `npm install --omit=dev` so ./node_modules exists and gets packaged.
-##   4. Configure Discord/provider secrets in the Wasmer dashboard (App ->
-##      Settings -> Environment variables). Never commit a .env file to git.
-##
-## `wasmer deploy` publishes this package and deploys app.yaml to Wasmer Edge.
-## The Node process is started with Edge.js (QuickJS) and listens on the PORT
-## injected by Wasmer Edge.
-## ---------------------------------------------------------------------------
-
 [package]
 name = "akilesh_him/disc-deploy-bot"
-version = "1.0.4"
-description = "Discord slash-command bot that deploys static sites to Cloudflare Pages, Surge, and Wasmer Edge"
+version = "1.1.1"
+description = "Abyss Discord bot that deploys the akilesh-him/abyss build to Cloudflare Pages, Surge, and Wasmer Edge every hour"
 readme = "README.md"
 entrypoint = "start"
 
 [dependencies]
 "wasmer/edgejs-quickjs" = "^0.2.5"
+
+[fs]
+"/app/src" = "./src"
+"/app/node_modules" = "./node_modules"
+"/app/data" = "./data"
 
 [[command]]
 name = "start"
@@ -32,10 +22,3 @@ runner = "wasi"
 cwd = "/app"
 main-args = ["--bytecode-cache", "src/index.js"]
 env = ["NODE_ENV=production", "HOME=/tmp"]
-
-## Only the application code and its dependencies are mounted, so .env, .git
-## and other local files are never uploaded into the package.
-[fs]
-"/app/src" = "./src"
-"/app/node_modules" = "./node_modules"
-"/app/data" = "./data"

@@ -68,6 +68,18 @@ function isAuthorized(interaction, config) {
   return Boolean(user?.id && config.allowedUserIds.has(user.id));
 }
 
+const AUTOCOMPLETE_RESPONSE_TYPE = 8;
+
+/** Matching provider choices for the `/deploy-now` autocomplete picker. */
+function providerChoices(typed) {
+  const query = String(typed ?? '').trim().toLowerCase();
+  return Object.entries(PROVIDER_LABELS)
+    .filter(([value, name]) => (
+      !query || value.includes(query) || name.toLowerCase().includes(query)
+    ))
+    .map(([value, name]) => ({ name, value }));
+}
+
 function readOptions(interaction) {
   const options = new Map();
   for (const option of interaction.data?.options || []) {
@@ -249,6 +261,12 @@ function relativeTime(milliseconds) {
 
 function hourlyPlanText(config) {
   const plan = hourlyPlan(config);
+
+  // 24 configured hours means Wasmer publishes on every run.
+  if (plan.wasmerHours.length === 24) {
+    return `every hour: ${PROVIDER_LABELS.cloudflare} + ${PROVIDER_LABELS.surge} + ${PROVIDER_LABELS.wasmer}`;
+  }
+
   const slots = plan.wasmerHours
     .map((hour) => `${String(hour).padStart(2, '0')}:00 UTC`)
     .join(', ');
@@ -389,7 +407,7 @@ async function handleDeployHourlyCommand(interaction, config) {
 
   try {
     if (action === 'stop') {
-      stopHourly();
+      stopHourly(config);
       return {
         statusCode: 200,
         body: ephemeralResponse('⏹️ Hourly deployments are now disabled.'),
@@ -398,24 +416,33 @@ async function handleDeployHourlyCommand(interaction, config) {
 
     if (action === 'status') {
       const status = scheduleStatus(config);
+      const history = status.lastRunAt
+        ? ` Last run ${relativeTime(status.lastRunAt)} (${status.lastSummary || 'no details'}).`
+        : ' No hourly run has completed yet.';
       return {
         statusCode: 200,
         body: ephemeralResponse(
           status.active
-            ? `⏱️ Hourly deployments are active — ${hourlyPlanText(config)}. Next run ${relativeTime(status.nextRunAt)}.`
-            : `⏱️ Hourly deployments are not running — ${hourlyPlanText(config)}. Use \`/deploy-hourly action:start\` to enable them.`,
+            ? [
+              `⏱️ Hourly deployments are active — ${hourlyPlanText(config)}.`,
+              status.running
+                ? 'A deployment is running right now; the next one follows one hour after it finishes.'
+                : `Next run ${relativeTime(status.nextRunAt ?? Date.now() + 1000)}.`,
+              history.trim(),
+            ].join(' ')
+            : `⏱️ Hourly deployments are not running — ${hourlyPlanText(config)}.${history} Use \`/deploy-hourly action:start\` to enable them.`,
         ),
       };
     }
 
-    const wasActive = scheduleStatus().active;
+    const wasActive = scheduleStatus(config).active;
     const status = startHourly(config);
     return {
       statusCode: 200,
       body: ephemeralResponse(
         wasActive
-          ? `⏱️ Hourly deployments are already active — ${hourlyPlanText(config)}. Next run ${relativeTime(status.nextRunAt)}.`
-          : `⏱️ Hourly deployments enabled — ${hourlyPlanText(config)}. Next run ${relativeTime(status.nextRunAt)}.`,
+          ? `⏱️ Hourly deployments are already active — ${hourlyPlanText(config)}. Next run ${relativeTime(status.nextRunAt ?? Date.now() + 1000)}.`
+          : `⏱️ Hourly deployments enabled — ${hourlyPlanText(config)}. Deploying the links now, then again one hour after each run finishes.`
       ),
     };
   } catch (error) {
@@ -466,6 +493,23 @@ async function handleInteraction({ rawBody, signature, timestamp, config }) {
     return { statusCode: 200, body: { type: InteractionResponseType.PONG } };
   }
 
+  // Autocomplete is requested while the user is still filling in the command,
+  // so it is answered before the normal command flow.
+  if (interaction?.type === InteractionType.APPLICATION_COMMAND_AUTOCOMPLETE) {
+    const focused = (interaction.data?.options || []).find((option) => option?.focused);
+    return {
+      statusCode: 200,
+      body: {
+        type: AUTOCOMPLETE_RESPONSE_TYPE,
+        data: {
+          choices: interaction.data?.name === 'deploy-now'
+            ? providerChoices(focused?.value)
+            : [],
+        },
+      },
+    };
+  }
+
   if (interaction?.type !== InteractionType.APPLICATION_COMMAND) {
     return {
       statusCode: 200,
@@ -483,10 +527,11 @@ async function handleInteraction({ rawBody, signature, timestamp, config }) {
   if (commandName === 'deploy-hourly') {
     return handleDeployHourlyCommand(interaction, config);
   }
-
   return {
     statusCode: 200,
-    body: ephemeralResponse('Unknown command. Try `/deploy`, `/deploy-now`, or `/deploy-hourly`.'),
+    body: ephemeralResponse(
+      'Unknown command. Try `/deploy`, `/deploy-now`, or `/deploy-hourly`.'
+    ),
   };
 }
 
@@ -499,4 +544,6 @@ module.exports = {
   formatBytes,
   handleDeployNowCommand,
   handleDeployHourlyCommand,
+  providerChoices,
+  AUTOCOMPLETE_RESPONSE_TYPE,
 };

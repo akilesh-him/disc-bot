@@ -133,8 +133,10 @@ async function deploy({ files, projectName }, config) {
     );
   }
 
+  // Surge publishes every run to the same domain; its API does not expose a
+  // per-deployment URL, so the stable domain is the real result.
   const url = await consumeDeployStream(response, domain);
-  return { url, domain };
+  return { url, domain, deploymentUrl: null };
 }
 
 module.exports = { deploy, consumeDeployStream };

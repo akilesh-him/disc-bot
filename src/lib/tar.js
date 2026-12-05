@@ -4,6 +4,10 @@ const { gzipSync } = require('node:zlib');
 const { DeployError } = require('./errors');
 
 const BLOCK_SIZE = 512;
+// The published site is mostly already-compressed assets (wasm, images, fonts),
+// so level 9 spends seconds to save very little. 6 keeps the archive small while
+// cutting the CPU time per hourly run.
+const DEFAULT_GZIP_LEVEL = 6;
 
 function writeText(buffer, offset, length, value) {
   const bytes = Buffer.from(value, 'utf8');
@@ -81,9 +85,10 @@ function padded(data) {
  *
  * @param {Array<{path: string, data: Buffer}>} files
  * @param {string} topLevelDirectory
+ * @param {{ level?: number }} [options]
  * @returns {Buffer}
  */
-function createTarGz(files, topLevelDirectory = 'site') {
+function createTarGz(files, topLevelDirectory = 'site', { level = DEFAULT_GZIP_LEVEL } = {}) {
   const blocks = [];
   const mtimeSeconds = Math.floor(Date.now() / 1000);
 
@@ -115,7 +120,7 @@ function createTarGz(files, topLevelDirectory = 'site') {
   }
 
   blocks.push(Buffer.alloc(BLOCK_SIZE * 2, 0));
-  return gzipSync(Buffer.concat(blocks), { level: 9 });
+  return gzipSync(Buffer.concat(blocks), { level });
 }
 
 module.exports = { createTarGz, splitTarPath, buildHeader };

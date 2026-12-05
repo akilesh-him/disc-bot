@@ -1,0 +1,59 @@
+# One Render service: `abyss-bot`, an always-on web service running the Discord
+# bot (`node src/index.js`). Render keeps the process alive, so:
+#
+#   • POST /interactions always has a listener, so Discord's 3-second handshake
+#     never waits for a cold start;
+#   • the in-bot hourly scheduler keeps its timer instead of being restarted;
+#   • every hourly run posts its result to DISCORD_CHANNEL_ID.
+#
+# This replaced the two-hour cron job: it deployed the same site on the same
+# top-of-the-hour slot the bot uses, so the two runs competed for the Wasmer
+# package version and one of them would fail. One scheduler now owns it.
+#
+# Create or update it with `npm run render:setup` (needs RENDER_API_KEY); the
+# values here are what that script applies. Secrets are marked `sync: false`, so
+# they are never stored in this file.
+services:
+  - type: web
+    name: abyss-bot
+    runtime: node
+    # `starter` does not idle. `free` spins down after 15 idle minutes, which
+    # pushes Discord's handshake into a cold start.
+    plan: starter
+    branch: fix/abyss-source-deploy-every-2-hours
+    buildCommand: npm ci --omit=dev
+    startCommand: node src/index.js
+    healthCheckPath: /healthz
+    envVars:
+      - key: DISCORD_APP_ID
+        sync: false
+      - key: DISCORD_PUBLIC_KEY
+        sync: false
+      - key: ALLOWED_USER_IDS
+        sync: false
+      - key: DISCORD_BOT_TOKEN
+        sync: false
+      - key: DISCORD_CHANNEL_ID
+        sync: false
+      - key: CLOUDFLARE_API_TOKEN
+        sync: false
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: SURGE_TOKEN
+        sync: false
+      - key: WASMER_TOKEN
+        sync: false
+      - key: WASMER_OWNER
+        sync: false
+      - key: SITE_PROJECT_NAME
+        value: abyss-cc
+      - key: SITE_BRANCH
+        value: main
+      - key: SITE_SOURCE_URL
+        value: https://abyss-cc.pages.dev
+      - key: WASMER_DEPLOY_HOURS
+        value: "*"
+      # The schedule is armed at boot: `/deploy-hourly action:start` no longer
+      # depends on a state file that a restart throws away.
+      - key: DEPLOY_HOURLY_ON_START
+        value: "true"

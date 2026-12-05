@@ -171,7 +171,7 @@ async function upsertHashes(jwt, hashes) {
   }
 }
 
-async function deploy({ files, projectName }, config) {
+async function deploy({ files, projectName, commitMessage = 'Deployed from Discord' }, config) {
   const { apiToken, accountId } = config.providers.cloudflare;
   if (!apiToken || !accountId) {
     throw new DeployError(
@@ -226,7 +226,9 @@ async function deploy({ files, projectName }, config) {
   // A Direct Upload project can have no production branch; omitting the field
   // makes the deployment production instead of a preview.
   if (productionBranch) form.append('branch', productionBranch);
-  form.append('commit_message', 'Deployed from Discord');
+  // A unique message per run makes Cloudflare create a fresh deployment even
+  // when every asset is already cached.
+  form.append('commit_message', commitMessage);
 
   const response = await fetchWithTimeout(
     `${API_BASE}/accounts/${accountId}/pages/projects/${projectName}/deployments`,
@@ -251,8 +253,10 @@ async function deploy({ files, projectName }, config) {
   }
 
   return {
+    // `url` is the stable production URL; `deploymentUrl` is this specific
+    // deployment's own preview URL when Cloudflare returns one.
     url: `https://${project.subdomain}`,
-    deploymentUrl: deployment?.url,
+    deploymentUrl: deployment?.url || null,
     id: deployment?.id,
   };
 }
