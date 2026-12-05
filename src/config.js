@@ -55,8 +55,14 @@ function loadConfig() {
       projectName: readEnv('SITE_PROJECT_NAME') || 'abyss-cc',
       url: readEnv('SITE_URL') || 'https://abyss-cc-4v6.pages.dev',
       branch: readEnv('SITE_BRANCH') || 'main',
-      source: readEnv('SITE_SOURCE_URL') || 'https://abyss-cc.web.app',
-      wasmerHours: readEnv('WASMER_DEPLOY_HOURS') || '0',
+      // The production build published by akilesh-him/abyss.
+      source: readEnv('SITE_SOURCE_URL') || 'https://abyss-cc.pages.dev',
+      repo: readEnv('SITE_REPO') || 'akilesh-him/abyss',
+      // `*` publishes Wasmer on every run; a comma list limits it to those hours.
+      wasmerHours: readEnv('WASMER_DEPLOY_HOURS') || '*',
+      repoStatePath:
+        readEnv('SITE_REPO_STATE_PATH')
+        || path.join(__dirname, '..', '.build', 'abyss-repo.json'),
       seedPath:
         readEnv('SITE_SEED_PATHS_PATH')
         || path.join(__dirname, '..', 'data', 'abyss-cc-seed-paths.json'),

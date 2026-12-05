@@ -1,8 +1,8 @@
 {
-  "name": "disc-deploy-bot",
-  "version": "1.0.0",
+  "name": "abyss-deploy-bot",
+  "version": "1.1.0",
   "private": true,
-  "description": "Discord slash-command bot that deploys static sites to Cloudflare Pages, Surge, and Wasmer Edge.",
+  "description": "Abyss Discord deployment bot: builds the akilesh-him/abyss site and publishes it to Cloudflare Pages, Surge, and Wasmer Edge every two hours.",
   "license": "MIT",
   "main": "src/index.js",
   "engines": {
@@ -11,7 +11,8 @@
   "scripts": {
     "start": "node src/index.js",
     "register": "node src/register-commands.js",
-    "site:manifest": "node src/refresh-site-manifest.js"
+    "site:manifest": "node src/refresh-site-manifest.js",
+    "test": "node --test test/*.test.js"
   },
   "dependencies": {
     "@noble/hashes": "^1.8.0",

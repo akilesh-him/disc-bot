@@ -25,6 +25,14 @@ const {
   scheduleStatus,
 } = require('./site-links');
 const { isGuildOwner } = require('./lib/owner');
+const { providerConfigured, PROVIDER_CREDENTIALS } = require('./lib/deploy-all');
+const {
+  DEFAULT_REPOSITORY,
+  isValidRepository,
+  readRepository,
+  writeRepository,
+} = require('./lib/repo-settings');
+const { loadManifest } = require('./site-deploy');
 
 const EPHEMERAL = 64;
 const MAX_TIMESTAMP_SKEW_SECONDS = 300;
@@ -261,6 +269,12 @@ function relativeTime(milliseconds) {
 
 function hourlyPlanText(config) {
   const plan = hourlyPlan(config);
+
+  // 24 configured hours means Wasmer publishes on every run.
+  if (plan.wasmerHours.length === 24) {
+    return `every hour: ${PROVIDER_LABELS.cloudflare} + ${PROVIDER_LABELS.surge} + ${PROVIDER_LABELS.wasmer}`;
+  }
+
   const slots = plan.wasmerHours
     .map((hour) => `${String(hour).padStart(2, '0')}:00 UTC`)
     .join(', ');
@@ -449,6 +463,214 @@ async function handleDeployHourlyCommand(interaction, config) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// /cmds — Abyss deployment controls
+// ---------------------------------------------------------------------------
+
+function cmdsResponse(content) {
+  return { statusCode: 200, body: ephemeralResponse(content) };
+}
+
+/** Reads the `/cmds` subcommand name and its own options. */
+function readSubcommand(interaction) {
+  const first = (interaction.data?.options || [])[0];
+  const options = new Map();
+  for (const option of first?.options || []) {
+    if (option && typeof option.name === 'string') options.set(option.name, option.value);
+  }
+  return { name: String(first?.name || '').toLowerCase(), options };
+}
+
+function providerSummary(config) {
+  return PROVIDER_VALUES.map((provider) => (
+    providerConfigured(provider, config)
+      ? `✅ ${PROVIDER_LABELS[provider]}`
+      : `⚠️ ${PROVIDER_LABELS[provider]} — set ${PROVIDER_CREDENTIALS[provider]}`
+  ));
+}
+
+function setupText(config) {
+  const lines = [
+    '🧭 **Abyss deployment setup**',
+    `Repository: \`${readRepository(config)}\``,
+    `Source: ${config.site.source}`,
+    `Project: \`${config.site.projectName}\``,
+    '',
+    '**Providers**',
+    ...providerSummary(config),
+  ];
+
+  try {
+    const manifest = loadManifest(config);
+    lines.push('', `Manifest: ${Object.keys(manifest.manifest).length} saved asset(s).`);
+  } catch (error) {
+    lines.push('', `Manifest: ⚠️ ${error.message}`);
+  }
+
+  const status = scheduleStatus(config);
+  lines.push(
+    '',
+    status.active
+      ? `Schedule: active — ${hourlyPlanText(config)}.`
+      : `Schedule: paused — ${hourlyPlanText(config)}. Use \`/cmds resume\` to start it.`,
+  );
+
+  return lines.join('\n');
+}
+
+function statusText(config) {
+  const status = scheduleStatus(config);
+  const history = status.lastRunAt
+    ? `Last run ${relativeTime(status.lastRunAt)} (${status.lastSummary || 'no details'}).`
+    : 'No deployment has run yet.';
+
+  return [
+    '📊 **Abyss deployment status**',
+    `Repository: \`${readRepository(config)}\``,
+    `Providers: ${providerSummary(config).join(' · ')}`,
+    status.active
+      ? `Schedule: active — ${hourlyPlanText(config)}. ${
+        status.running
+          ? 'A deployment is running now.'
+          : `Next run ${relativeTime(status.nextRunAt ?? Date.now() + 1000)}.`
+      }`
+      : `Schedule: paused — ${hourlyPlanText(config)}.`,
+    history,
+  ].join('\n');
+}
+
+function handleCmdsDeploy(interaction, config, options) {
+  const requested = String(options.get('provider') || 'all').toLowerCase();
+  const providers = requested === 'all' ? [...PROVIDER_VALUES] : [requested];
+
+  if (providers.some((provider) => !PROVIDER_VALUES.includes(provider))) {
+    return cmdsResponse(
+      `Choose \`all\` or one of ${PROVIDER_VALUES.map((value) => `\`${value}\``).join(', ')}.`,
+    );
+  }
+
+  const missing = providers.filter((provider) => !providerConfigured(provider, config));
+  if (missing.length > 0) {
+    return cmdsResponse(
+      `⚠️ Not configured: ${missing
+        .map((provider) => `**${PROVIDER_LABELS[provider]}** (${PROVIDER_CREDENTIALS[provider]})`)
+        .join(', ')}.`,
+    );
+  }
+
+  const applicationId = config.appId;
+  const interactionToken = interaction.token;
+
+  return {
+    statusCode: 200,
+    body: deferredResponse(),
+    background: () => {
+      deployLinks(config, { providers, reason: `/cmds deploy (${providers.join(', ')})` })
+        .then(async ({ results, errors }) => {
+          const published = providers.filter((provider) => results[provider]);
+          const lines = published.length > 0
+            ? ['✅ **Abyss deployment finished**']
+            : ['❌ **Abyss deployment failed**'];
+
+          for (const provider of published) {
+            const stable = results[provider].url;
+            const deployment = results[provider].deploymentUrl;
+            lines.push(
+              `• **${PROVIDER_LABELS[provider]}**: <${stable}>${
+                deployment && deployment !== stable ? ` (deployment: <${deployment}>)` : ''
+              }`,
+            );
+          }
+
+          if (errors.length > 0) lines.push('', `⚠️ ${errors.join('\n')}`);
+
+          await updateOriginalResponse({
+            applicationId,
+            interactionToken,
+            content: lines.join('\n'),
+          });
+        })
+        .catch(async (error) => {
+          console.error('/cmds deploy failed unexpectedly:', error);
+          try {
+            await updateOriginalResponse({
+              applicationId,
+              interactionToken,
+              content: '❌ **Abyss deployment failed**\nAn unexpected error occurred. Check the bot logs.',
+            });
+          } catch (followupError) {
+            console.error('Could not post the deployment result to Discord:', followupError);
+          }
+        });
+    },
+  };
+}
+
+async function handleCmdsCommand(interaction, config) {
+  if (!(await isGuildOwner(interaction, config))) {
+    return cmdsResponse('🚫 Only the server owner can use `/cmds`.');
+  }
+
+  const { name, options } = readSubcommand(interaction);
+
+  if (name === 'setup') return cmdsResponse(setupText(config));
+  if (name === 'status') return cmdsResponse(statusText(config));
+
+  if (name === 'repo') {
+    const repository = String(options.get('repository') || '').trim();
+
+    if (!repository) {
+      return cmdsResponse([
+        `📦 **Tracked Abyss source repository**: \`${readRepository(config)}\``,
+        `Production build: ${config.site.source}`,
+        `Default repository: \`${DEFAULT_REPOSITORY}\``,
+        'Use `/cmds repo repository:owner/name` to change it.',
+      ].join('\n'));
+    }
+
+    if (!isValidRepository(repository)) {
+      return cmdsResponse('Use `owner/name`, for example `akilesh-him/abyss`.');
+    }
+
+    try {
+      writeRepository(config, repository);
+    } catch (error) {
+      return cmdsResponse(`⚠️ Could not save the repository: ${error.message}`);
+    }
+
+    return cmdsResponse(
+      `📦 Tracking \`${repository}\`. Scheduled runs publish ${config.site.source}.`,
+    );
+  }
+
+  if (name === 'pause') {
+    stopHourly(config);
+    return cmdsResponse('⏸️ Scheduled Abyss deployments are paused. Use `/cmds resume` to start them again.');
+  }
+
+  if (name === 'resume') {
+    const wasActive = scheduleStatus(config).active;
+    try {
+      const status = startHourly(config);
+      return cmdsResponse(
+        wasActive
+          ? `⏱️ Scheduled deployments are already active — ${hourlyPlanText(config)}. Next run ${relativeTime(status.nextRunAt ?? Date.now() + 1000)}.`
+          : `⏱️ Scheduled Abyss deployments resumed — ${hourlyPlanText(config)}. Deploying now; the GitHub Actions workflow publishes every two hours.`,
+      );
+    } catch (error) {
+      return cmdsResponse(
+        `⚠️ Could not resume: ${error instanceof DeployError ? error.message : 'check the bot logs'}`,
+      );
+    }
+  }
+
+  if (name === 'deploy') return handleCmdsDeploy(interaction, config, options);
+
+  return cmdsResponse(
+    'Choose a `/cmds` subcommand: `setup`, `repo`, `deploy`, `status`, `pause`, or `resume`.',
+  );
+}
+
 /**
  * Handles one Discord interaction request.
  *
@@ -521,10 +743,15 @@ async function handleInteraction({ rawBody, signature, timestamp, config }) {
   if (commandName === 'deploy-hourly') {
     return handleDeployHourlyCommand(interaction, config);
   }
+  if (commandName === 'cmds') {
+    return handleCmdsCommand(interaction, config);
+  }
 
   return {
     statusCode: 200,
-    body: ephemeralResponse('Unknown command. Try `/deploy`, `/deploy-now`, or `/deploy-hourly`.'),
+    body: ephemeralResponse(
+      'Unknown command. Try `/deploy`, `/deploy-now`, `/deploy-hourly`, or `/cmds`.'
+    ),
   };
 }
 
@@ -537,6 +764,10 @@ module.exports = {
   formatBytes,
   handleDeployNowCommand,
   handleDeployHourlyCommand,
+  handleCmdsCommand,
+  readSubcommand,
+  setupText,
+  statusText,
   providerChoices,
   AUTOCOMPLETE_RESPONSE_TYPE,
 };

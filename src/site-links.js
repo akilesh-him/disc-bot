@@ -13,9 +13,10 @@ const surge = require('./deployers/surge');
 const wasmer = require('./deployers/wasmer');
 
 const HOURLY_INTERVAL_MS = 60 * 60 * 1000;
-/// Every hourly run refreshes these two links.
-const HOURLY_PROVIDERS = ['cloudflare', 'surge'];
-const DEFAULT_WASMER_HOURS = [0];
+const ALL_WASMER_HOURS = Array.from({ length: 24 }, (_, hour) => hour);
+/// Every hourly run refreshes all three links.
+const HOURLY_PROVIDERS = [...PROVIDER_VALUES];
+const DEFAULT_WASMER_HOURS = ALL_WASMER_HOURS;
 
 let timer = null;
 let nextRunAt = null;
@@ -128,12 +129,18 @@ async function deployLinks(config, { providers, reason = 'Deployment' } = {}) {
 }
 
 function parseWasmerHours(value) {
-  const hours = String(value ?? '')
+  const raw = String(value ?? '').trim();
+
+  // `*` (or `all`) means every run, which is the default: Wasmer no longer has
+  // a daily-only slot.
+  if (raw === '' || raw === '*' || /^all$/i.test(raw)) return [...ALL_WASMER_HOURS];
+
+  const hours = raw
     .split(',')
     .map((part) => Number(part.trim()))
     .filter((hour) => Number.isInteger(hour) && hour >= 0 && hour <= 23);
 
-  return hours.length > 0 ? [...new Set(hours)] : DEFAULT_WASMER_HOURS;
+  return hours.length > 0 ? [...new Set(hours)] : [...ALL_WASMER_HOURS];
 }
 
 /** Which links the next hourly run should publish. */
@@ -146,7 +153,9 @@ function hourlyPlan(config, now = Date.now()) {
     hour,
     wasmerHours,
     includeWasmer,
-    providers: includeWasmer ? [...HOURLY_PROVIDERS, 'wasmer'] : [...HOURLY_PROVIDERS],
+    providers: includeWasmer
+      ? [...HOURLY_PROVIDERS]
+      : HOURLY_PROVIDERS.filter((provider) => provider !== 'wasmer'),
   };
 }
 
@@ -492,6 +501,8 @@ module.exports = {
   nextTopOfHour,
   nextSlotFrom,
   leadFor,
+  parseWasmerHours,
   HOURLY_INTERVAL_MS,
   HOURLY_PROVIDERS,
+  DEFAULT_WASMER_HOURS,
 };

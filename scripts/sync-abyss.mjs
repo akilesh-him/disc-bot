@@ -8,20 +8,28 @@ const require = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { pagesAssetHash } = require('../src/lib/hash.js');
 const { mirrorSite } = require('../src/lib/site-mirror.js');
-const cloudflare = require('../src/deployers/cloudflare.js');
-const surge = require('../src/deployers/surge.js');
-const wasmer = require('../src/deployers/wasmer.js');
+const { collectBuildFiles } = require('../src/lib/build-dir.js');
+const { deployAll } = require('../src/lib/deploy-all.js');
+const { PROVIDER_VALUES, PROVIDER_LABELS } = require('../src/deployers/index.js');
 
-const BASE = (process.env.ABYSS_SOURCE_URL || 'https://abyss-cc.web.app').replace(/\/+$/, '');
-// The mirror is held in memory and handed straight to the providers; nothing
-// reads a build directory afterwards. Writing ~200 MB to disk only added time,
-// so it is opt-in for debugging.
+// The Abyss source publishes its production build here. The repository itself
+// is ~5 GB, so the scheduled run snapshots this build rather than cloning it;
+// `ABYSS_BUILD_DIR` (a checked-out `dist/`) takes precedence when set.
+const DEFAULT_SOURCE_URL = 'https://abyss-cc.pages.dev';
+const SOURCE_URL = (process.env.ABYSS_SOURCE_URL || DEFAULT_SOURCE_URL).trim().replace(/\/+$/, '');
+const BUILD_DIR = (process.env.ABYSS_BUILD_DIR || '').trim();
+const SOURCE_DESCRIPTION = (process.env.ABYSS_SOURCE_DESCRIPTION || '').trim();
+// The mirror is held in memory and handed straight to the providers. Writing it
+// to disk is opt-in for debugging.
 const OUT = process.env.ABYSS_WRITE_BUILD_DIR === 'true'
   ? path.resolve(process.env.ABYSS_BUILD_DIR || path.join(ROOT, '.build', 'abyss-sync'))
   : null;
 const SEED_FILE = path.join(ROOT, 'data', 'abyss-cc-seed-paths.json');
-const MANIFEST_FILE = path.join(ROOT, 'data', 'abyss-cc-manifest.json');
+const MANIFEST_FILE = path.resolve(
+  process.env.ABYSS_MANIFEST_PATH || path.join(ROOT, 'data', 'abyss-cc-manifest.json'),
+);
 const PROJECT_NAME = (process.env.SITE_PROJECT_NAME || 'abyss-cc').trim();
+const RUN_LABEL = (process.env.ABYSS_RUN_LABEL || '').trim();
 
 async function readSeedPaths() {
   try {
@@ -32,15 +40,32 @@ async function readSeedPaths() {
   }
 }
 
-async function mirror() {
+/** Reads a checked-out build (for example the Abyss `dist/`). */
+async function loadFromBuildDir() {
+  const { root, files, totalBytes } = collectBuildFiles(BUILD_DIR);
+  console.log(
+    `Using the build in ${root}: files=${files.length} mb=${(totalBytes / 1024 / 1024).toFixed(1)}`,
+  );
+
+  return {
+    kind: 'build',
+    files,
+    totalBytes,
+    source: root,
+    description: SOURCE_DESCRIPTION || `build directory ${root}`,
+  };
+}
+
+/** Mirrors the live production build of the Abyss source. */
+async function loadFromMirror() {
   if (OUT) await fs.rm(OUT, { recursive: true, force: true });
 
   const seedPaths = await readSeedPaths();
   if (seedPaths.length === 0) console.log('No seed path list yet; crawling from the entry page.');
-  console.log(`Mirroring ${BASE} with ${seedPaths.length} known paths`);
+  console.log(`Mirroring ${SOURCE_URL} with ${seedPaths.length} known paths`);
 
   const report = await mirrorSite({
-    sourceUrl: BASE,
+    sourceUrl: SOURCE_URL,
     seedPaths,
     outDir: OUT,
     onProgress: ({ mirrored, queued, bytes }) => {
@@ -66,10 +91,20 @@ async function mirror() {
   for (const failure of report.failures.slice(0, 20)) console.log(`FAIL ${failure.path}: ${failure.error}`);
 
   if (!report.files.some((file) => file.path === 'index.html')) {
-    throw new Error('Mirror did not capture index.html');
+    throw new Error(`Mirror of ${SOURCE_URL} did not capture index.html`);
   }
 
-  return report.files;
+  return {
+    kind: 'mirror',
+    files: report.files,
+    totalBytes: report.totalBytes,
+    source: report.base,
+    description: SOURCE_DESCRIPTION || `production snapshot of ${report.base}`,
+  };
+}
+
+async function loadSource() {
+  return BUILD_DIR ? loadFromBuildDir() : loadFromMirror();
 }
 
 function providerConfig() {
@@ -90,103 +125,108 @@ function providerConfig() {
   };
 }
 
+function resultUrl(provider, result) {
+  if (!result) return '';
+  return result.deploymentUrl || result.url || '';
+}
+
+async function writeSummary({ source, files, results, errors, commitMessage }) {
+  const published = Object.keys(results).length;
+  const lines = [
+    '## Abyss deployment',
+    '',
+    `- Source: ${source.description}`,
+    `- Files: ${files.length} (${(source.totalBytes / 1024 / 1024).toFixed(1)} MB)`,
+    `- Release: \`${commitMessage}\``,
+    `- Providers published: ${published}/${PROVIDER_VALUES.length}`,
+    '',
+    '| Provider | Status | URL |',
+    '| --- | --- | --- |',
+  ];
+
+  for (const provider of PROVIDER_VALUES) {
+    const result = results[provider];
+    const label = PROVIDER_LABELS[provider];
+    if (result) {
+      lines.push(`| ${label} | ✅ deployed | ${resultUrl(provider, result)} |`);
+    } else {
+      lines.push(`| ${label} | ❌ failed | — |`);
+    }
+  }
+
+  if (Object.values(results).some((result) => result?.deploymentUrl && result?.url)) {
+    lines.push('', 'Stable production URLs:', '');
+    for (const provider of PROVIDER_VALUES) {
+      const result = results[provider];
+      if (result?.url) lines.push(`- ${PROVIDER_LABELS[provider]}: ${result.url}`);
+    }
+  }
+
+  if (errors.length > 0) {
+    lines.push('', '### Errors', '');
+    for (const error of errors) lines.push(`- ${error}`);
+  }
+
+  const text = `${lines.join('\n')}\n`;
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    await fs.appendFile(process.env.GITHUB_STEP_SUMMARY, text);
+  } else {
+    console.log(text);
+  }
+}
+
 async function main() {
-  const files = await mirror();
-  const manifest = Object.fromEntries(files.map((file) => [`/${file.path}`, pagesAssetHash(file.path, file.data)]));
+  const source = await loadSource();
+  const files = source.files;
+
+  const manifest = Object.fromEntries(
+    files.map((file) => [`/${file.path}`, pagesAssetHash(file.path, file.data)]),
+  );
   const seedPaths = files.map((file) => `/${file.path}`).sort();
+
   await fs.mkdir(path.dirname(MANIFEST_FILE), { recursive: true });
   await fs.writeFile(MANIFEST_FILE, JSON.stringify({
     projectName: PROJECT_NAME,
     branch: (process.env.SITE_BRANCH || 'main').trim(),
-    source: BASE,
+    source: source.source,
+    generatedAt: new Date().toISOString(),
     manifest,
   }));
-  await fs.writeFile(SEED_FILE, JSON.stringify(seedPaths, null, 2) + '\n');
+  await fs.writeFile(SEED_FILE, `${JSON.stringify(seedPaths, null, 2)}\n`);
   console.log(`Manifest: ${Object.keys(manifest).length} entries; seed paths: ${seedPaths.length}`);
 
-  // An explicit empty SYNC_PROVIDERS means "publish nowhere" (useful for a
-  // mirror+manifest only run); only an unset variable uses the default set.
-  const providerList = process.env.SYNC_PROVIDERS === undefined
-    ? 'cloudflare,surge,wasmer'
-    : process.env.SYNC_PROVIDERS;
-  const requested = new Set(providerList
-    .split(',').map((value) => value.trim().toLowerCase()).filter(Boolean));
-  if (requested.size === 0) console.log('SYNC_PROVIDERS is empty; nothing will be published.');
-  const config = providerConfig();
-  const results = {};
-  const errors = [];
+  // A unique release label per run: Cloudflare gets a new deployment, Wasmer a
+  // new package version and Surge a full republish even when nothing changed.
+  const commitMessage = `Abyss ${source.kind === 'build' ? 'source build' : 'snapshot'} ${
+    RUN_LABEL || new Date().toISOString()
+  }`;
 
-  // A provider without credentials is skipped, not failed: the hourly job is
-  // still useful when only some of the three links are configured.
-  const configured = {
-    cloudflare: Boolean(config.providers.cloudflare.apiToken && config.providers.cloudflare.accountId),
-    surge: Boolean(config.providers.surge.token),
-    wasmer: Boolean(config.providers.wasmer.token),
+  const { results, errors } = await deployAll({
+    files,
+    providers: PROVIDER_VALUES,
+    projectName: PROJECT_NAME,
+    config: providerConfig(),
+    commitMessage,
+  });
+
+  const report = {
+    projectName: PROJECT_NAME,
+    source: source.source,
+    kind: source.kind,
+    release: commitMessage,
+    files: files.length,
+    bytes: source.totalBytes,
+    results,
+    errors,
   };
-  const warnings = [];
-  for (const provider of ['cloudflare', 'surge', 'wasmer']) {
-    if (requested.has(provider) && !configured[provider]) {
-      warnings.push(`${provider}: skipped (credentials are not set)`);
-      console.log(`${provider} skipped: credentials are not set.`);
-    }
+  console.log(JSON.stringify(report, null, 2));
+
+  await writeSummary({ source, files, results, errors, commitMessage });
+
+  if (errors.length > 0) {
+    console.error(`Deployment finished with ${errors.length} error(s).`);
+    process.exitCode = 1;
   }
-
-  const jobs = [];
-
-  if (requested.has('cloudflare') && configured.cloudflare) {
-    jobs.push(async () => {
-      try {
-        results.cloudflare = await cloudflare.deploy({ files, projectName: PROJECT_NAME }, config);
-        console.log(`Cloudflare: ${results.cloudflare.url}`);
-      } catch (error) {
-        errors.push(`Cloudflare: ${error.message}`);
-        console.error(`Cloudflare failed: ${error.message}`);
-      }
-    });
-  }
-
-  if (requested.has('surge') && configured.surge) {
-    jobs.push(async () => {
-      try {
-        results.surge = await surge.deploy({ files, projectName: PROJECT_NAME }, config);
-        console.log(`Surge: ${results.surge.url}`);
-      } catch (error) {
-        errors.push(`Surge: ${error.message}`);
-        console.error(`Surge failed: ${error.message}`);
-      }
-    });
-  }
-
-  if (requested.has('wasmer') && configured.wasmer) {
-    // Runs start before the hour, so use the hour this run is aimed at: a 23:55
-    // start belongs to 00:00 and must still get the daily Wasmer release.
-    const targetAt = Math.ceil(Date.now() / (60 * 60 * 1000)) * (60 * 60 * 1000);
-    const hour = new Date(targetAt).getUTCHours();
-    // Wasmer gets one slot a day by default so it is refreshed once, not every hour.
-    const slots = (process.env.WASMER_DEPLOY_HOURS || '0')
-      .split(',').map((value) => Number(value.trim())).filter((value) => Number.isInteger(value));
-    const forced = process.env.WASMER_FORCE === 'true';
-    if (forced || slots.includes(hour)) {
-      jobs.push(async () => {
-        try {
-          results.wasmer = await wasmer.deploy({ files, projectName: PROJECT_NAME }, config);
-          console.log(`Wasmer: ${results.wasmer.url}`);
-        } catch (error) {
-          errors.push(`Wasmer: ${error.message}`);
-          console.error(`Wasmer failed: ${error.message}`);
-        }
-      });
-    } else {
-      console.log(`Wasmer skipped at UTC ${hour}:00 (allowed slots: ${slots.join(', ')}).`);
-    }
-  }
-
-  // The providers are independent, so publish them together: the run then takes
-  // about as long as the slowest provider instead of the sum of all of them.
-  await Promise.all(jobs.map((job) => job()));
-
-  console.log(JSON.stringify({ projectName: PROJECT_NAME, files: files.length, results, errors, warnings }, null, 2));
-  if (errors.length > 0) process.exitCode = 1;
 }
 
 main().catch((error) => {

@@ -1,43 +1,97 @@
-name: Abyss hourly deploy
+name: Abyss deploy (every 2 hours)
 
+# Deploys the Abyss source (akilesh-him/abyss) to Cloudflare Pages, Surge and
+# Wasmer Edge every two hours. Each run publishes a brand new release even when
+# the source has not changed.
+#
+# By default the run snapshots the production build that the Abyss source
+# publishes at https://abyss-cc.pages.dev (the repository is ~5 GB, too large to
+# clone every two hours). A manual dispatch can instead check the repository out
+# and run its own build (`npm run build`, output `dist/`).
 on:
   schedule:
-    # GitHub cron is UTC. A run takes roughly a minute (mirror + publish), so it
-    # starts five minutes before the hour: the links are live when the hour
-    # turns over instead of a few minutes into it.
-    - cron: '55 * * * *'
+    # GitHub cron is UTC. Every two hours, on the hour.
+    - cron: '0 */2 * * *'
   workflow_dispatch:
     inputs:
-      force_wasmer:
-        description: Deploy Wasmer outside its daily 00:00 UTC slot
+      build_from_source:
+        description: 'Build akilesh-him/abyss instead of snapshotting https://abyss-cc.pages.dev'
         type: boolean
         default: false
+      source_repository:
+        description: 'Source repository to build (owner/name)'
+        type: string
+        default: 'akilesh-him/abyss'
+      source_ref:
+        description: 'Branch or tag of the source repository'
+        type: string
+        default: 'main'
   repository_dispatch:
     types: [abyss-source-updated]
 
 concurrency:
   group: abyss-deploy
+  # Never cancel a deployment half-way: a new run waits for the running one.
   cancel-in-progress: false
 
 permissions:
   contents: write
 
+env:
+  ABYSS_SOURCE_URL: https://abyss-cc.pages.dev
+  SITE_PROJECT_NAME: abyss-cc
+  SITE_BRANCH: main
+  # Every run publishes Wasmer too; the script no longer has a daily-only slot.
+  WASMER_DEPLOY_HOURS: '*'
+
 jobs:
   deploy:
+    name: Build Abyss and deploy to all three providers
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
-      - name: Checkout
+      - name: Checkout deploy repository
         uses: actions/checkout@v4
+
+      - name: Checkout Abyss source
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_from_source }}
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.source_repository }}
+          ref: ${{ inputs.source_ref }}
+          path: abyss-source
+          fetch-depth: 1
 
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            abyss-source/package-lock.json
 
-      - name: Install dependencies
+      - name: Install deploy dependencies
         run: npm ci --omit=dev
+
+      - name: Build Abyss from source
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_from_source }}
+        working-directory: abyss-source
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          test -f dist/index.html
+
+      - name: Resolve deployment input
+        id: source
+        run: |
+          if [ -f abyss-source/dist/index.html ]; then
+            echo "build_dir=$GITHUB_WORKSPACE/abyss-source/dist" >> "$GITHUB_OUTPUT"
+            echo "description=built from ${{ inputs.source_repository || 'akilesh-him/abyss' }}@${{ inputs.source_ref || 'main' }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "build_dir=" >> "$GITHUB_OUTPUT"
+            echo "description=production snapshot of $ABYSS_SOURCE_URL" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Check required secrets
         env:
@@ -46,31 +100,23 @@ jobs:
           SURGE_TOKEN: ${{ secrets.SURGE_TOKEN }}
           WASMER_TOKEN: ${{ secrets.WASMER_TOKEN }}
           WASMER_OWNER: ${{ secrets.WASMER_OWNER }}
-        # Only Cloudflare is mandatory: a missing Surge or Wasmer token should
-        # skip that provider, not fail every hourly run.
+        # All three providers are required on every run, so a missing secret
+        # fails the job instead of quietly dropping a link.
         run: |
           missing=''
-          for key in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID; do
+          for key in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID SURGE_TOKEN WASMER_TOKEN WASMER_OWNER; do
             if [ -z "${!key:-}" ]; then missing="$missing $key"; fi
           done
           if [ -n "$missing" ]; then
-            echo "Missing repository secrets:$missing" >&2
+            echo "::error::Missing repository secrets:$missing — Cloudflare Pages, Surge and Wasmer Edge are all required."
             exit 1
           fi
-          for key in SURGE_TOKEN WASMER_TOKEN WASMER_OWNER; do
-            if [ -z "${!key:-}" ]; then
-              echo "::warning::$key is not set; that provider will be skipped this run."
-            fi
-          done
 
-      - name: Mirror and deploy
+      - name: Deploy Abyss to Cloudflare Pages, Surge and Wasmer Edge
         env:
-          ABYSS_SOURCE_URL: https://abyss-cc.web.app
-          ABYSS_BUILD_DIR: ${{ runner.temp }}/abyss-cc
-          SITE_PROJECT_NAME: abyss-cc
-          SITE_BRANCH: main
-          WASMER_DEPLOY_HOURS: '0'
-          WASMER_FORCE: ${{ github.event.inputs.force_wasmer || 'false' }}
+          ABYSS_BUILD_DIR: ${{ steps.source.outputs.build_dir }}
+          ABYSS_RUN_LABEL: ${{ github.run_id }}-${{ github.run_attempt }}
+          ABYSS_SOURCE_DESCRIPTION: ${{ steps.source.outputs.description }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           SURGE_TOKEN: ${{ secrets.SURGE_TOKEN }}
@@ -88,5 +134,5 @@ jobs:
           fi
           git config user.name "abyss-deploy-bot"
           git config user.email "abyss-deploy-bot@users.noreply.github.com"
-          git commit -m "Update abyss-cc manifest [skip ci]"
+          git commit -m "Update Abyss manifest [skip ci]"
           git push

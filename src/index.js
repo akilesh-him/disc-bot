@@ -110,7 +110,7 @@ const server = http.createServer(async (request, response) => {
   if (request.method === 'GET' && (pathname === '/' || pathname === '/healthz')) {
     sendJson(response, 200, {
       ok: true,
-      service: 'disc-deploy-bot',
+      service: 'abyss-deploy-bot',
       providers: PROVIDER_VALUES,
     });
     return;
@@ -188,7 +188,7 @@ server.keepAliveTimeout = 65_000;
 server.headersTimeout = 70_000;
 
 server.listen(config.port, '0.0.0.0', () => {
-  console.log(`disc-deploy-bot listening on http://0.0.0.0:${config.port}`);
+  console.log(`abyss-deploy-bot listening on http://0.0.0.0:${config.port}`);
   console.log(`Discord interaction endpoint: POST http://0.0.0.0:${config.port}/interactions`);
 });
 
