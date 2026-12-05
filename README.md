@@ -255,7 +255,7 @@ Each run:
 3. Produces a fresh release even when the snapshot is unchanged: Cloudflare receives a new deployment with a unique commit message, Surge a full republish, and Wasmer a new `0.1.<timestamp>` package version. Cloudflare returns both its stable `pages.dev` URL and the deployment URL; Surge and Wasmer report their real stable domains because their APIs expose no per-deployment URL.
 4. Writes a table of real provider statuses and URLs to the job summary and refreshes `data/abyss-cc-manifest.json` and `data/abyss-cc-seed-paths.json`; the workflow commits those two files only when their content actually changes.
 
-Runs are serialised with `concurrency: group: abyss-deploy` and `cancel-in-progress: false`, so a running deployment is never cut off and two runs never overlap.
+Runs are serialised with `concurrency: group: abyss-deploy` and `cancel-in-progress: false`, so a running deployment is never cut off and two runs never overlap. GitHub only fires `schedule` from the **default branch**, so the two-hour cadence starts once this workflow is on `main`.
 
 The stable links are:
 
