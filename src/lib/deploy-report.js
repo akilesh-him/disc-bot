@@ -17,7 +17,7 @@ function formatDeployReport({ release, description, files, totalBytes, results =
     '',
     `Release: \`${release}\``,
     `Source: ${description}`,
-    `Files: ${files} (${megabytes(totalBytes)})`,
+    ...(Number.isFinite(files) ? [`Files: ${files} (${megabytes(totalBytes)})`] : []),
     '',
   ];
 

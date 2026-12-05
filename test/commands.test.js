@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { ALL_COMMANDS, CMDS_COMMAND } = require('../src/register-commands');
+const { ALL_COMMANDS } = require('../src/register-commands');
 const { PROVIDER_VALUES } = require('../src/deployers');
 
 test('uploaded-file deployment (/deploy) is preserved unchanged', () => {
@@ -23,32 +23,21 @@ test('uploaded-file deployment (/deploy) is preserved unchanged', () => {
 
 test('the owner commands remain registered', () => {
   const names = ALL_COMMANDS.map((command) => command.name);
-  for (const name of ['deploy', 'deploy-now', 'deploy-hourly', 'cmds']) {
+  for (const name of ['deploy', 'deploy-now', 'deploy-hourly']) {
     assert.ok(names.includes(name), `/${name} is missing`);
   }
 });
 
-test('/cmds exposes setup, repo, deploy, status, pause and resume', () => {
-  assert.equal(CMDS_COMMAND.type, 1);
+test('the retired /cmds group is no longer registered', () => {
   assert.deepEqual(
-    CMDS_COMMAND.options.map((option) => option.name),
-    ['setup', 'repo', 'deploy', 'status', 'pause', 'resume'],
+    ALL_COMMANDS.map((command) => command.name).sort(),
+    ['deploy', 'deploy-hourly', 'deploy-now'],
   );
-  assert.ok(CMDS_COMMAND.options.every((option) => option.type === 1));
 });
 
-test('/cmds deploy can target all three providers or one of them', () => {
-  const deploy = CMDS_COMMAND.options.find((option) => option.name === 'deploy');
-  const provider = deploy.options.find((option) => option.name === 'provider');
-  const values = provider.choices.map((choice) => choice.value);
-  assert.deepEqual(values, ['all', ...PROVIDER_VALUES]);
-
-  const repo = CMDS_COMMAND.options.find((option) => option.name === 'repo');
-  assert.equal(repo.options[0].name, 'repository');
-  assert.equal(repo.options[0].required, false);
-});
-
-test('the default source repository is akilesh-him/abyss', () => {
-  const { DEFAULT_REPOSITORY } = require('../src/lib/repo-settings');
-  assert.equal(DEFAULT_REPOSITORY, 'akilesh-him/abyss');
+test('/deploy-now still autocompletes the provider list', () => {
+  const deployNow = ALL_COMMANDS.find((command) => command.name === 'deploy-now');
+  const provider = deployNow.options.find((option) => option.name === 'provider');
+  assert.equal(provider.required, true);
+  assert.equal(provider.autocomplete, true);
 });

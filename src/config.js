@@ -44,6 +44,8 @@ function loadConfig() {
     appId,
     publicKey,
     botToken: readEnv('DISCORD_BOT_TOKEN'),
+    // Channel that receives one message per scheduled deployment.
+    channelId: readEnv('DISCORD_CHANNEL_ID'),
     allowedUserIds: parseIdList(readEnv('ALLOWED_USER_IDS')),
     port,
     maxUploadBytes: readPositiveInteger(
@@ -57,12 +59,9 @@ function loadConfig() {
       branch: readEnv('SITE_BRANCH') || 'main',
       // The production build published by akilesh-him/abyss.
       source: readEnv('SITE_SOURCE_URL') || 'https://abyss-cc.pages.dev',
-      repo: readEnv('SITE_REPO') || 'akilesh-him/abyss',
+
       // `*` publishes Wasmer on every run; a comma list limits it to those hours.
       wasmerHours: readEnv('WASMER_DEPLOY_HOURS') || '*',
-      repoStatePath:
-        readEnv('SITE_REPO_STATE_PATH')
-        || path.join(__dirname, '..', '.build', 'abyss-repo.json'),
       seedPath:
         readEnv('SITE_SEED_PATHS_PATH')
         || path.join(__dirname, '..', 'data', 'abyss-cc-seed-paths.json'),
@@ -79,7 +78,11 @@ function loadConfig() {
         readEnv('SITE_WORKER_BUNDLE_PATH')
         || path.join(__dirname, '..', 'data', 'abyss-cc-functions.bundle'),
 
-      autoHourly: /^(1|true|yes)$/i.test(readEnv('DEPLOY_HOURLY_ON_START')),
+      // On by default: `/deploy-hourly action:start` used to be forgotten when
+      // the host restarted, because the container's state file is ephemeral.
+      // Set DEPLOY_HOURLY_ON_START=false to keep the schedule off unless it is
+      // started from Discord.
+      autoHourly: !/^(0|false|no|off)$/i.test(readEnv('DEPLOY_HOURLY_ON_START')),
     },
     providers: {
       cloudflare: {

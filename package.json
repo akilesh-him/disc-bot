@@ -2,7 +2,7 @@
   "name": "abyss-deploy-bot",
   "version": "1.1.0",
   "private": true,
-  "description": "Abyss Discord deployment bot: builds the akilesh-him/abyss site and publishes it to Cloudflare Pages, Surge, and Wasmer Edge every two hours.",
+  "description": "Abyss Discord deployment bot: publishes the akilesh-him/abyss build to Cloudflare Pages, Surge, and Wasmer Edge every hour and posts each run to Discord. Runs as an always-on Render web service.",
   "license": "MIT",
   "main": "src/index.js",
   "engines": {

@@ -7,6 +7,8 @@ const { DeployError } = require('./lib/errors');
 const { PROVIDER_LABELS, PROVIDER_VALUES, assertProviderConfigured } = require('./deployers');
 const { mirrorSite } = require('./lib/site-mirror');
 const { deployNow, loadManifest } = require('./site-deploy');
+const { postChannelMessage } = require('./lib/discord');
+const { formatDeployReport } = require('./lib/deploy-report');
 
 const cloudflare = require('./deployers/cloudflare');
 const surge = require('./deployers/surge');
@@ -79,12 +81,19 @@ async function deployLinks(config, { providers, reason = 'Deployment' } = {}) {
   const results = {};
   const errors = [];
   let mirrorError = null;
+  let mirrorStats = { files: null, totalBytes: null };
 
   // Cloudflare publishes from its saved asset manifest, so it does not need the
   // download. Start it first and let the mirror run while it uploads.
   const mirrorPromise = requested.some((provider) => provider !== 'cloudflare')
     ? loadSiteFiles(config).then(
-      (files) => files,
+      (files) => {
+        mirrorStats = {
+          files: files.length,
+          totalBytes: files.reduce((sum, file) => sum + file.data.length, 0),
+        };
+        return files;
+      },
       (error) => {
         mirrorError = error?.message || String(error);
         console.error(`Could not mirror ${config.site.source}: ${mirrorError}`);
@@ -125,7 +134,7 @@ async function deployLinks(config, { providers, reason = 'Deployment' } = {}) {
     }
   }));
 
-  return { results, errors };
+  return { results, errors, files: mirrorStats.files, totalBytes: mirrorStats.totalBytes };
 }
 
 function parseWasmerHours(value) {
@@ -268,6 +277,44 @@ function recordRun(config, summary, finishedAt = Date.now(), durationMs) {
   });
 }
 
+/**
+ * Posts one scheduled run to DISCORD_CHANNEL_ID with the bot token.
+ *
+ * A notification problem is logged, never thrown: the deployment already
+ * happened, so a channel that rejects the message must not fail the run.
+ */
+async function notifyRun({
+  config,
+  release,
+  description,
+  files,
+  totalBytes,
+  results,
+  errors,
+  post = postChannelMessage,
+}) {
+  const botToken = config?.botToken;
+  const channelId = config?.channelId;
+
+  if (!botToken || !channelId) {
+    console.warn(
+      'Discord notification skipped: set DISCORD_BOT_TOKEN and DISCORD_CHANNEL_ID so every run posts its result to a channel.',
+    );
+    return null;
+  }
+
+  const content = formatDeployReport({ release, description, files, totalBytes, results, errors });
+
+  try {
+    await post({ botToken, channelId, content });
+    console.log(`Posted the deployment result to Discord channel ${channelId}.`);
+    return content;
+  } catch (error) {
+    console.error(`Could not post the deployment result to Discord: ${error.message}`);
+    return null;
+  }
+}
+
 function summarize(results, errors) {
   const published = Object.keys(results || {});
   if (published.length === 0) {
@@ -289,7 +336,7 @@ async function runHourly(config) {
     // Runs start a little before the hour, so the Wasmer slot is decided by the
     // hour the run is aimed at rather than the minute it happens to start.
     const plan = hourlyPlan(config, nextTopOfHour(startedAt));
-    const { results, errors } = await deployLinks(config, {
+    const { results, errors, files, totalBytes } = await deployLinks(config, {
       providers: plan.providers,
       reason: 'Hourly deployment',
     });
@@ -299,13 +346,38 @@ async function runHourly(config) {
     for (const error of errors) console.error(`Hourly deployment error: ${error}`);
 
     recordRun(config, summarize(results, errors), Date.now(), Date.now() - startedAt);
+
+    // The same report the standalone deploy script posts, so the bot-hosted
+    // schedule is never silent in the channel.
+    await notifyRun({
+      config,
+      release: `Hourly deployment ${new Date(startedAt).toISOString()}`,
+      description: `production snapshot of ${config?.site?.source || 'the tracked site'}`,
+      files,
+      totalBytes,
+      results,
+      errors,
+    });
+
     return { results, errors };
   } catch (error) {
     console.error(`Hourly deployment failed: ${error?.message || error}`);
+    const message = error?.message || String(error);
     // Record the attempt so a failing run waits a full interval instead of
     // retrying on every interaction.
-    recordRun(config, `failed: ${error?.message || error}`, Date.now(), Date.now() - startedAt);
-    return { skipped: false, results: {}, errors: [error?.message || String(error)] };
+    recordRun(config, `failed: ${message}`, Date.now(), Date.now() - startedAt);
+
+    await notifyRun({
+      config,
+      release: `Hourly deployment ${new Date(startedAt).toISOString()} (failed)`,
+      description: `production snapshot of ${config?.site?.source || 'the tracked site'}`,
+      files: null,
+      totalBytes: null,
+      results: {},
+      errors: [message],
+    });
+
+    return { skipped: false, results: {}, errors: [message] };
   } finally {
     hourlyRunning = false;
   }
@@ -489,6 +561,7 @@ module.exports = {
   deployLinks,
   deployOne,
   loadSiteFiles,
+  notifyRun,
   hourlyPlan,
   runHourly,
   startHourly,

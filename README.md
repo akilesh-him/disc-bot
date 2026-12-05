@@ -1,6 +1,6 @@
 # Abyss deploy bot
 
-Abyss's Discord deployment bot: it publishes a static site and replies with its live URL, and its scheduled Render cron job publishes the production build of [`akilesh-him/abyss`](https://github.com/akilesh-him/abyss) to **Cloudflare Pages**, **Surge.sh**, and **Wasmer Edge** every two hours. It is built to run as a stateless HTTP service on Wasmer Edge.
+Abyss's Discord deployment bot: it publishes a static site and replies with its live URL, and its in-bot scheduler publishes the production build of [`akilesh-him/abyss`](https://github.com/akilesh-him/abyss) to **Cloudflare Pages**, **Surge.sh**, and **Wasmer Edge** every hour, posting each run to a Discord channel. It runs as an always-on **Render web service**, so the interaction endpoint and the schedule stay up.
 
 ```
 /deploy provider:cloudflare  file:site.zip  project_name:my-portfolio
@@ -80,8 +80,8 @@ It is comma-separated. **If it is empty, every `/deploy` is denied** — this is
 | `SURGE_TOKEN` | For Surge | Output of `surge token`. |
 | `WASMER_TOKEN` | For Wasmer | Wasmer access token with app/package write access. |
 | `WASMER_OWNER` | No | Your Wasmer username; auto-detected from the token if omitted. |
-| `SITE_SOURCE_URL` | No | Production build published by `akilesh-him/abyss`, mirrored for Surge/Wasmer and `/cmds deploy`. Default `https://abyss-cc.pages.dev`. |
-| `SITE_REPO` | No | Source repository shown by `/cmds setup` and `/cmds repo`. Default `akilesh-him/abyss`. |
+| `SITE_SOURCE_URL` | No | Production build published by `akilesh-him/abyss`, mirrored for Surge/Wasmer and `/deploy-now`. Default `https://abyss-cc.pages.dev`. |
+| `DEPLOY_HOURLY_ON_START` | No | Arms the hourly schedule at boot. Default `true`; set `false` to keep it off until `/deploy-hourly action:start`. |
 | `WASMER_DEPLOY_HOURS` | No | UTC hour(s) that include Wasmer in an hourly run. Default `*` (every run). |
 | `SITE_STATE_PATH` | No | `/deploy-now` daily-limit state file. Default `./.build/site-links-state.json`. |
 | `SITE_HOURLY_STATE_PATH` | No | Persisted hourly schedule. Default `./.build/site-links-hourly.json`. |
@@ -161,38 +161,29 @@ Then run `/deploy` in your server.
 
 ---
 
-## 6. Deploy the bot to Wasmer Edge
+## 6. Deploy the bot to Render (always-on web service)
 
-1. Edit **`app.yaml`**:
-   ```yaml
-   owner: your-wasmer-username
-   name: disc-deploy-bot
-   ```
-2. Edit **`wasmer.toml`** and replace `your-wasmer-username` in `[package].name`.
-3. Install production dependencies (the manifest mounts `./node_modules`):
-   ```bash
-   npm install --omit=dev
-   ```
-4. Log in and deploy:
-   ```bash
-   wasmer login
-   wasmer deploy
-   ```
-5. Copy the printed URL. It is usually `https://disc-deploy-bot-<owner>.wasmer.app` (Wasmer may use `<name>.wasmer.app` when available).
-6. In the Wasmer dashboard for the app, open **Settings → Environment variables** and add every value from `.env.example`. Never commit `.env`.
-7. In the Discord Developer Portal, set:
-   ```
-   https://<your-app>.wasmer.app/interactions
-   ```
-8. Save (Discord sends `PING`), then run `/deploy`.
+`render.yaml` declares one service, `abyss-bot`: a Node web service that runs `node src/index.js` and is health-checked on `/healthz`. Render keeps that process alive, so `POST /interactions` always has a listener and the hourly timer keeps running.
 
-The health endpoint is `GET https://<your-app>.wasmer.app/healthz`.
+```bash
+# RENDER_API_KEY must be set in .env; every secret is read from .env
+# and only ever sent to Render, never printed.
+npm run render:setup
+```
 
-> **If the package build rejects the mounted `node_modules`**, delete `wasmer.toml` and run `wasmer deploy` again. Wasmer then auto-detects the Node app from `package.json` (`npm start`) and installs dependencies on its builder. Keep `app.yaml`.
+The script creates or updates the service through the Render API and prints its URL, typically `https://abyss-bot.onrender.com`, plus the environment variables the bot reads (`DEPLOY_HOURLY_ON_START=true` included).
+
+1. In the Render dashboard, confirm the service is **Live**.
+2. Set the Discord **Interactions Endpoint URL** to `https://<service host>/interactions` and save; Discord sends a `PING` immediately.
+3. `GET https://<service host>/healthz` must answer `{"ok":true,...}`.
+
+`plan: starter` is intentional: Render's free plan stops a web service after 15 idle minutes, which pushes Discord's 3-second handshake into a cold start. Override the instance with `RENDER_WEB_PLAN` and the branch with `RENDER_BRANCH`.
+
+The former two-hour `abyss-deploy` cron job is no longer created. If it still exists in your Render account, delete it: it published the same site on the same top-of-the-hour slot, so the two runs competed for the Wasmer package version.
 
 ### Wasmer provider limitation
 
-The Wasmer *deployer* is pinned to `@wasmer/sdk@0.7.1`, which exposes `Wasmer.createPackage()` / `Wasmer.deployApp()`; newer 0.19 releases replaced that API with a sandbox-only one. That SDK instantiates WebAssembly inside the process. Wasmer Edge's own Node runtime is itself WebAssembly-based and may not support nested instantiation. If `provider: wasmer` fails on Wasmer Edge, run this bot on a regular Node host — the Cloudflare and Surge deployers work anywhere Node runs. The error message will say so; nothing crashes or silently succeeds.
+The Wasmer *deployer* is pinned to `@wasmer/sdk@0.7.1`, which exposes `Wasmer.createPackage()` / `Wasmer.deployApp()`; newer 0.19 releases replaced that API with a sandbox-only one. That SDK instantiates WebAssembly inside the process. Wasmer Edge's own Node runtime is itself WebAssembly-based and may not support nested instantiation, which is one reason the bot runs on Render instead. The error message will say so; nothing crashes or silently succeeds.
 
 ---
 
@@ -212,25 +203,14 @@ Everything is ephemeral by default. To post results publicly, remove `flags: EPH
 
 ## Owner deployment commands
 
-`/deploy-now`, `/deploy-hourly` and `/cmds` are restricted to the Discord **server owner**, not the allowlist. The bot resolves the owner with `GET /guilds/{id}` using `DISCORD_BOT_TOKEN`; DMs and non-owners are denied.
-
-`/cmds` groups the Abyss deployment controls:
-
-| Subcommand | What it does |
-| --- | --- |
-| `/cmds setup` | Shows the tracked repository, source, saved manifest and whether each provider is configured. |
-| `/cmds repo [repository]` | Shows or changes the tracked source repository (default `akilesh-him/abyss`). |
-| `/cmds deploy [provider]` | Publishes the saved build to `all` three providers (default) or one of `cloudflare`, `surge`, `wasmer`. |
-| `/cmds status` | Shows the schedule, provider credentials and the last run. |
-| `/cmds pause` | Pauses the in-bot schedule. |
-| `/cmds resume` | Resumes the in-bot schedule and deploys immediately. |
+`/deploy-now` and `/deploy-hourly` are restricted to the Discord **server owner**, not the allowlist. The bot resolves the owner with `GET /guilds/{id}` using `DISCORD_BOT_TOKEN`; DMs and non-owners are denied.
 
 - `/deploy-now provider:<link>` is mandatory to pick what to publish: `cloudflare`, `surge`, or `wasmer`. Each link accepts **one deployment per UTC day**; the counter lives in `SITE_STATE_PATH` (default `./.build/site-links-state.json`) and resets at 00:00 UTC. A deployment that fails hands its slot back.
   - Cloudflare reuses the saved asset manifest, so already-uploaded assets are not sent again. The compiled Functions bundle is attached as `_worker.bundle`, so `/api/*` routes keep working.
   - Surge and Wasmer mirror `SITE_SOURCE_URL`, then upload the mirrored files.
 - `/deploy-hourly action:start` enables the hourly run, `action:stop` disables it, and `action:status` shows the next run and which links it will publish. Enabling it deploys **Cloudflare Pages + Surge + Wasmer** immediately. After that, each run starts a couple of minutes before the top of the hour — the head start is sized from the previous run's duration, so the published site is live **on** the hour rather than a few minutes late. **Wasmer** joins on every run by default (`WASMER_DEPLOY_HOURS='*'`); an explicit hour list still limits it, judged by the hour a run is aimed at. The three links are published in parallel, so a run takes about as long as the slowest one.
 
-**These commands do not rebuild the GitHub repository.** Cloudflare publishes the build that produced the manifest; Surge, Wasmer and `/cmds deploy` publish the current `SITE_SOURCE_URL` (`https://abyss-cc.pages.dev`). After changing the site in the source repository, publish the new build and refresh the manifest:
+**These commands do not rebuild the GitHub repository.** Cloudflare publishes the build that produced the manifest; Surge and Wasmer publish the current `SITE_SOURCE_URL` (`https://abyss-cc.pages.dev`). After changing the site in the source repository, publish the new build and refresh the manifest:
 
 ```bash
 npm run site:manifest -- /path/to/the/built/dist
@@ -238,15 +218,13 @@ npm run site:manifest -- /path/to/the/built/dist
 (cd /path/to/the/repo && npx wrangler pages functions build --outfile /path/to/disc-bot/data/abyss-cc-functions.bundle)
 ```
 
-`/deploy-hourly` is a convenience scheduler inside the bot. Its enabled flag and due time are persisted in `SITE_HOURLY_STATE_PATH`, so a restart no longer silently disables it, and a slot that came due while the process was down runs as a catch-up — at startup, and on the next incoming interaction for hosts that sleep between requests. Set `DEPLOY_HOURLY_ON_START=true` to force it on at every boot. The relevant settings are `SITE_PROJECT_NAME`, `SITE_URL`, `SITE_BRANCH`, `SITE_MANIFEST_PATH`, `SITE_WORKER_BUNDLE_PATH`, `SITE_SOURCE_URL`, `SITE_SEED_PATHS_PATH`, `SITE_STATE_PATH`, `SITE_HOURLY_STATE_PATH`, `WASMER_DEPLOY_HOURS`, and `DEPLOY_HOURLY_ON_START` in `.env.example`.
-
-For a durable deployment that does not depend on the bot process, use the Render cron job described below.
+`/deploy-hourly` is the scheduler inside the bot, and it now survives the process: the schedule is armed at boot (`DEPLOY_HOURLY_ON_START`, default **on**), so a redeploy or a restart no longer leaves it off until someone runs `action:start`. The enabled flag and due time are also persisted in `SITE_HOURLY_STATE_PATH`, so a slot that came due while the process was down runs as a catch-up — at startup, and on the next incoming interaction for hosts that sleep between requests. `action:stop` pauses it for the current process; the boot default re-arms it after a restart. Every run — success or failure — posts its result to `DISCORD_CHANNEL_ID`. The relevant settings are `SITE_PROJECT_NAME`, `SITE_URL`, `SITE_BRANCH`, `SITE_MANIFEST_PATH`, `SITE_WORKER_BUNDLE_PATH`, `SITE_SOURCE_URL`, `SITE_SEED_PATHS_PATH`, `SITE_STATE_PATH`, `SITE_HOURLY_STATE_PATH`, `WASMER_DEPLOY_HOURS`, and `DEPLOY_HOURLY_ON_START` in `.env.example`.
 
 ---
 
-## Two-hour all-provider deployment (Render)
+## Hourly all-provider deployment (Render web service)
 
-Scheduling lives in Render, not in GitHub Actions: `render.yaml` describes a cron job named `abyss-deploy`, and `npm run render:setup` creates or updates it through the Render API with `RENDER_API_KEY`. The schedule is **`0 */2 * * *`** — every two hours, on the hour — and a run can be started by hand from the Render dashboard (**Trigger deploy**).
+Scheduling lives in the bot process, which Render keeps running: `render.yaml` declares the `abyss-bot` web service and `npm run render:setup` creates or updates it through the Render API with `RENDER_API_KEY`. The service starts with the schedule armed and publishes every hour, starting a couple of minutes before the top of the hour.
 
 Each run:
 
@@ -254,9 +232,9 @@ Each run:
 2. Publishes the complete snapshot to **Cloudflare Pages**, **Surge** and **Wasmer Edge** — all three, on every run. All five provider credentials are checked up front, so a missing one fails the run instead of quietly dropping a link.
 3. Produces a fresh release even when the snapshot is unchanged: Cloudflare receives a new deployment with a unique commit message, Surge a full republish, and Wasmer a new `0.1.<timestamp>` package version. Cloudflare returns both its stable `pages.dev` URL and the deployment URL; Surge and Wasmer report their real stable domains because their APIs expose no per-deployment URL.
 4. Posts the result to Discord — one message per run in `DISCORD_CHANNEL_ID`, listing each provider's real URL, the deployment URL, the Wasmer version and any error. Set `DISCORD_BOT_TOKEN` and `DISCORD_CHANNEL_ID`; when either is missing the run logs a warning instead of failing the deployment.
-5. Refreshes `data/abyss-cc-manifest.json` and `data/abyss-cc-seed-paths.json` inside the job's own workspace. Render jobs are ephemeral, so the committed seed list is the durable one; the mirror still discovers new files through the HTML, CSS and JSON references from the entry page.
+5. Reads `data/abyss-cc-manifest.json` and `data/abyss-cc-seed-paths.json` from the repository. The container filesystem is ephemeral, so the committed seed list is the durable one; the mirror still discovers new files through the HTML, CSS and JSON references from the entry page. Refresh the committed files with `npm run site:manifest -- <dist>` or `node scripts/sync-abyss.mjs` locally when the site gains paths the entry page does not link.
 
-A cron job builds from the branch named in `render.yaml` (`fix/abyss-source-deploy-every-2-hours` until this merges, then `main`), so the cadence no longer depends on a workflow existing on the default branch. The snapshot is held in memory (~200 MB plus Surge's tar and the Wasmer package), so `npm run render:setup` uses the `standard` plan; override it with `RENDER_PLAN=starter` if the smaller instance holds.
+The web service builds from the branch named in `render.yaml` (`fix/abyss-source-deploy-every-2-hours` until this merges, then `main`). The snapshot is held in memory (~200 MB plus Surge's tar and the Wasmer package), so raise the instance with `RENDER_WEB_PLAN=standard` if the default `starter` plan cannot hold it. Restarting the service from the Render dashboard immediately re-runs a deployment, which is the manual equivalent of `/deploy-hourly action:start`.
 
 The stable links are:
 
@@ -266,10 +244,13 @@ The stable links are:
 
 ### Required Render environment variables
 
-`npm run render:setup` reads these from `.env` and writes them to the cron job (values are only sent to Render, never printed):
+`npm run render:setup` reads these from `.env` and writes them to the web service (values are only sent to Render, never printed):
 
 | Variable | Purpose |
 | --- | --- |
+| `DISCORD_APP_ID` | Discord application ID |
+| `DISCORD_PUBLIC_KEY` | Verifies every interaction signature |
+| `ALLOWED_USER_IDS` | Comma-separated users allowed to run `/deploy` |
 | `CLOUDFLARE_API_TOKEN` | Pages: Edit permission |
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare account ID |
 | `SURGE_TOKEN` | Surge access token for `abyss-cc.surge.sh` |
@@ -278,7 +259,7 @@ The stable links are:
 | `DISCORD_BOT_TOKEN` | Bot token used to post the run result |
 | `DISCORD_CHANNEL_ID` | Channel that receives one message per run |
 
-`RENDER_API_KEY` is only needed to create or update the job; the job itself does not use it. Re-run `npm run render:setup` after changing a secret or the schedule, and use **Trigger deploy** in the Render dashboard for an immediate run.
+`RENDER_API_KEY` is only needed to create or update the service; the service itself does not use it. Re-run `npm run render:setup` after changing a secret, and **Restart** the service in the Render dashboard for an immediate run.
 
 ---
 
@@ -312,7 +293,6 @@ src/
     site-mirror.js         In-memory source crawl used by Surge/Wasmer deploys
     build-dir.js           Reads a checked-out build (dist/) into memory
     deploy-all.js          Required all-provider planning + parallel publish
-    repo-settings.js       Tracked source repository (/cmds repo)
     deploy-report.js       Discord message for one scheduled deployment
     archive.js             In-memory ZIP/HTML extraction and safety limits
     discord.js             Attachment download and @original message edit
@@ -330,11 +310,12 @@ scripts/
 test/
   build-dir.test.js        Build collection, index.html and symlink safety
   deploy-all.test.js       All three providers required; missing creds are errors
-  commands.test.js         Discord commands and /cmds subcommands
-  render-cron.test.js      Two-hour schedule, secrets and provider checks
+  commands.test.js         Discord commands; the retired /cmds group is gone
+  render-service.test.js   Always-on web service, hourly boot schedule, secrets
   deploy-report.test.js    The Discord message lists every real URL
+  hourly-notify.test.js    A scheduled run posts its result (and failures)
   hourly-plan.test.js      Wasmer publishes on every run
-render.yaml                Render cron job: every two hours, all three providers
+render.yaml                Render web service: always-on bot, hourly deployments
 wasmer.toml                Wasmer package manifest (edgejs-quickjs)
 app.yaml                   Wasmer Edge app configuration
 data/abyss-cc-manifest.json  Saved Cloudflare Pages asset manifest

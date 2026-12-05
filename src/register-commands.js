@@ -76,57 +76,10 @@ const DEPLOY_HOURLY_COMMAND = {
   ],
 };
 
-const CMDS_COMMAND = {
-  name: 'cmds',
-  description: 'Abyss deployment controls (server owner only)',
-  type: 1,
-  options: [
-    {
-      type: 1, // SUB_COMMAND
-      name: 'setup',
-      description: 'Show the repository, source and provider configuration',
-    },
-    {
-      type: 1,
-      name: 'repo',
-      description: 'Show or change the tracked Abyss source repository',
-      options: [
-        {
-          type: 3, // STRING
-          name: 'repository',
-          description: 'owner/name, for example akilesh-him/abyss',
-          required: false,
-        },
-      ],
-    },
-    {
-      type: 1,
-      name: 'deploy',
-      description: 'Deploy the saved Abyss build to the providers now',
-      options: [
-        {
-          type: 3,
-          name: 'provider',
-          description: 'Which provider to deploy',
-          required: false,
-          choices: [
-            { name: 'All three', value: 'all' },
-            ...Object.entries(PROVIDER_LABELS).map(([value, name]) => ({ name, value })),
-          ],
-        },
-      ],
-    },
-    { type: 1, name: 'status', description: 'Show the schedule and the last deployment result' },
-    { type: 1, name: 'pause', description: 'Pause scheduled deployments' },
-    { type: 1, name: 'resume', description: 'Resume scheduled deployments' },
-  ],
-};
-
 const ALL_COMMANDS = [
   DEPLOY_COMMAND,
   DEPLOY_NOW_COMMAND,
   DEPLOY_HOURLY_COMMAND,
-  CMDS_COMMAND,
 ];
 
 async function sendRegistration(endpoint, botToken) {
@@ -216,7 +169,6 @@ module.exports = {
   DEPLOY_COMMAND,
   DEPLOY_NOW_COMMAND,
   DEPLOY_HOURLY_COMMAND,
-  CMDS_COMMAND,
   ALL_COMMANDS,
   main,
 };

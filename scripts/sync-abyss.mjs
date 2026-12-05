@@ -206,7 +206,7 @@ async function notifyDiscord({ source, files, results, errors, commitMessage }) 
   const content = formatDeployReport({
     release: commitMessage,
     description: source.description,
-    files: files.length,
+    files: files.length || null,
     totalBytes: source.totalBytes,
     results,
     errors,
@@ -281,7 +281,21 @@ async function main() {
   }
 }
 
-main().catch((error) => {
+main().catch(async (error) => {
   console.error(error);
   process.exitCode = 1;
+
+  // A run that dies before the report (the mirror fails, a credential is
+  // missing) used to leave the channel silent. Report it like any other
+  // failure so the schedule never disappears without a trace.
+  await notifyDiscord({
+    source: {
+      description: SOURCE_DESCRIPTION || `production snapshot of ${SOURCE_URL}`,
+      totalBytes: 0,
+    },
+    files: [],
+    results: {},
+    errors: [error?.message || String(error)],
+    commitMessage: `Abyss snapshot ${RUN_LABEL || new Date().toISOString()} (failed)`,
+  });
 });

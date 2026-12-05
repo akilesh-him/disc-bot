@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * Creates (or updates) the Render cron job that runs `scripts/sync-abyss.mjs`
- * every two hours.
+ * Creates (or updates) the Render web service that runs the Discord bot.
  *
- * Render cron jobs build straight from the GitHub repository, so this replaces
- * the GitHub Actions workflow: the schedule lives in Render, not in a workflow
- * that only fires from the default branch.
+ * The bot is a long-running Node process, so the deployment is a `web_service`,
+ * not a cron job: Render keeps `node src/index.js` alive, which means
+ * `POST /interactions` always has a listener and the hourly scheduler keeps its
+ * timer instead of being restarted on every wake-up.
  *
  * Usage: `npm run render:setup` (reads RENDER_API_KEY and the provider secrets
  * from .env). Values are only ever sent to Render, never printed.
@@ -19,34 +19,46 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const API = 'https://api.render.com/v1';
-const SERVICE_NAME = (process.env.RENDER_CRON_NAME || 'abyss-deploy').trim();
 const REPO = (process.env.RENDER_REPO || 'https://github.com/akilesh-him/disc-bot').trim();
 const BRANCH = (process.env.RENDER_BRANCH || 'fix/abyss-source-deploy-every-2-hours').trim();
-const SCHEDULE = (process.env.RENDER_SCHEDULE || '0 */2 * * *').trim();
 const BUILD = 'npm ci --omit=dev';
-const START = 'node scripts/sync-abyss.mjs';
-const PLAN = (process.env.RENDER_PLAN || 'standard').trim();
 const REGION = (process.env.RENDER_REGION || 'oregon').trim();
 
-/** Everything the deploy script reads, and which of it must be present. */
+// The always-on bot. A Render web service keeps a Node process running, so
+// Discord's interaction endpoint always has something listening, and the
+// in-bot hourly scheduler keeps its timer.
+const WEB_SERVICE_NAME = (process.env.RENDER_WEB_NAME || 'abyss-bot').trim();
+const WEB_START = 'node src/index.js';
+const WEB_HEALTH_PATH = '/healthz';
+// `starter` does not idle; `free` spins down after 15 idle minutes, which makes
+// Discord's 3-second handshake wait for a cold start.
+const WEB_PLAN = (process.env.RENDER_WEB_PLAN || 'starter').trim();
+
+/** Retired cron job from the two-hour schedule. The bot owns the schedule now. */
+const LEGACY_CRON_NAME = 'abyss-deploy';
+
+/** Everything the bot's HTTP server reads, and which of it must be present. */
 const ENV_KEYS = [
+  ['DISCORD_APP_ID', true],
+  ['DISCORD_PUBLIC_KEY', true],
+  ['ALLOWED_USER_IDS', true],
+  ['DISCORD_BOT_TOKEN', true],
+  ['DISCORD_CHANNEL_ID', true],
   ['CLOUDFLARE_API_TOKEN', true],
   ['CLOUDFLARE_ACCOUNT_ID', true],
   ['SURGE_TOKEN', true],
   ['WASMER_TOKEN', true],
-  ['WASMER_OWNER', true],
-  ['DISCORD_BOT_TOKEN', true],
-  ['DISCORD_CHANNEL_ID', true],
-  ['ABYSS_SOURCE_URL', false],
+  ['WASMER_OWNER', false],
   ['SITE_PROJECT_NAME', false],
   ['SITE_BRANCH', false],
+  ['SITE_SOURCE_URL', false],
   ['WASMER_DEPLOY_HOURS', false],
 ];
 
 const DEFAULTS = {
-  ABYSS_SOURCE_URL: 'https://abyss-cc.pages.dev',
   SITE_PROJECT_NAME: 'abyss-cc',
   SITE_BRANCH: 'main',
+  SITE_SOURCE_URL: 'https://abyss-cc.pages.dev',
   WASMER_DEPLOY_HOURS: '*',
   WASMER_OWNER: 'akilesh_him',
   // The server's website-log channel, unless .env overrides it.
@@ -104,11 +116,11 @@ async function ownerId() {
   return first.id;
 }
 
-async function findService() {
+async function findService(name) {
   const services = await call('GET', '/services?limit=100');
   for (const entry of Array.isArray(services) ? services : []) {
     const service = entry?.service ?? entry;
-    if (service?.name === SERVICE_NAME) return service;
+    if (service?.name === name) return service;
   }
   return null;
 }
@@ -131,60 +143,78 @@ function envVars() {
     throw new Error(`Missing ${missing.join(', ')} — every provider and the Discord channel are required.`);
   }
 
+  // The in-bot schedule is on at boot so enabling it from Discord survives a
+  // restart: the container's filesystem does not.
+  vars.push({ key: 'DEPLOY_HOURLY_ON_START', value: 'true' });
+
   return vars;
 }
 
-async function main() {
+function serviceDetails() {
+  return {
+    env: 'node',
+    plan: WEB_PLAN,
+    region: REGION,
+    healthCheckPath: WEB_HEALTH_PATH,
+    envSpecificDetails: { buildCommand: BUILD, startCommand: WEB_START },
+  };
+}
+
+async function ensureWebService(owner) {
   const vars = envVars();
-  const owner = await ownerId();
-  let service = await findService();
+  let service = await findService(WEB_SERVICE_NAME);
 
   if (!service) {
     service = await call('POST', '/services', {
-      type: 'cron_job',
-      name: SERVICE_NAME,
+      type: 'web_service',
+      name: WEB_SERVICE_NAME,
       ownerId: owner,
       repo: REPO,
       branch: BRANCH,
-      autoDeploy: 'no',
-      schedule: SCHEDULE,
-      buildCommand: BUILD,
-      startCommand: START,
-      serviceDetails: {
-        env: 'node',
-        plan: PLAN,
-        region: REGION,
-        schedule: SCHEDULE,
-        buildCommand: BUILD,
-        startCommand: START,
-        envSpecificDetails: { buildCommand: BUILD, startCommand: START },
-      },
+      autoDeploy: 'yes',
+      serviceDetails: serviceDetails(),
       envVars: vars,
     });
-    console.log(`Created Render cron job ${service.name} (${service.id}).`);
+    console.log(`Created Render web service ${service.name} (${service.id}).`);
   } else {
-    console.log(`Render cron job ${service.name} already exists (${service.id}); updating it.`);
+    console.log(`Render web service ${service.name} already exists (${service.id}); updating it.`);
     try {
       await call('PATCH', `/services/${service.id}`, {
         branch: BRANCH,
-        schedule: SCHEDULE,
-        serviceDetails: {
-          env: 'node',
-          plan: PLAN,
-          region: REGION,
-          schedule: SCHEDULE,
-          buildCommand: BUILD,
-          startCommand: START,
-        },
+        serviceDetails: serviceDetails(),
       });
     } catch (error) {
-      console.warn(`Could not update the schedule in place: ${error.message}`);
+      console.warn(`Could not update the web service in place: ${error.message}`);
     }
     await call('PUT', `/services/${service.id}/env-vars`, vars);
   }
 
+  const url = service.serviceDetails?.url || service.url;
+  if (url) console.log(`URL: ${url}`);
   if (service.dashboardUrl) console.log(`Dashboard: ${service.dashboardUrl}`);
-  console.log(`Schedule: ${SCHEDULE} (UTC) · branch ${BRANCH} · ${START}`);
+
+  return service;
+}
+
+async function warnAboutLegacyCron() {
+  const cron = await findService(LEGACY_CRON_NAME).catch(() => null);
+  if (!cron) return;
+
+  console.warn(
+    `A Render cron job named ${LEGACY_CRON_NAME} still exists (${cron.id}). ` +
+      'The web service now publishes hourly, so delete that job in the Render dashboard ' +
+      'to avoid two schedulers deploying the same site.',
+  );
+}
+
+async function main() {
+  const owner = await ownerId();
+  await ensureWebService(owner);
+  await warnAboutLegacyCron();
+
+  console.log(`Always-on web service ${WEB_SERVICE_NAME} · branch ${BRANCH} · ${WEB_START}`);
+  console.log(`Health check: ${WEB_HEALTH_PATH}`);
+  console.log('Set the Discord Interactions Endpoint URL to https://<service host>/interactions.');
 }
 
 main().catch((error) => {
