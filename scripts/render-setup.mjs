@@ -12,6 +12,11 @@
  */
 
 import 'dotenv/config';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const API = 'https://api.render.com/v1';
 const SERVICE_NAME = (process.env.RENDER_CRON_NAME || 'abyss-deploy').trim();
@@ -43,7 +48,20 @@ const DEFAULTS = {
   SITE_PROJECT_NAME: 'abyss-cc',
   SITE_BRANCH: 'main',
   WASMER_DEPLOY_HOURS: '*',
+  WASMER_OWNER: 'akilesh_him',
+  // The server's website-log channel, unless .env overrides it.
+  DISCORD_CHANNEL_ID: '1567277299747786752',
 };
+
+/** The Wasmer CLI keeps its registry token in $WASMER_DIR/wasmer.toml. */
+function wasmerCliToken() {
+  try {
+    const text = fs.readFileSync(path.join(ROOT, '.wasmer', 'wasmer.toml'), 'utf8');
+    return (text.match(/^token = "(.+)"$/m) || [])[1] || '';
+  } catch {
+    return '';
+  }
+}
 
 const token = (process.env.RENDER_API_KEY || '').trim();
 if (!token) {
@@ -100,7 +118,8 @@ function envVars() {
   const vars = [];
 
   for (const [key, required] of ENV_KEYS) {
-    const value = (process.env[key] || DEFAULTS[key] || '').trim();
+    const fallback = key === 'WASMER_TOKEN' ? wasmerCliToken() : '';
+    const value = (process.env[key] || fallback || DEFAULTS[key] || '').trim();
     if (!value) {
       if (required) missing.push(key);
       continue;
